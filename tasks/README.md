@@ -1,13 +1,19 @@
 # 任务留痕目录
 
-中型或大型协作任务各建一个独立目录，建议命名为 `YYYY-MM-DD-<task-slug>/`。开始派单前填写 `brief.md`；全过程按时间更新 `thread.md`；结束时整理 `report.md`。
+中型或大型协作任务各建一个独立目录，建议命名为 `YYYY-MM-DD-<task-slug>/`。开始派单前填写 `brief.md`；全过程按时间更新 `thread.md`；结束时整理 `report.md`。视觉与交互类任务另需在本目录写 `visual_spec.md`（模板：`tasks/visual_spec.template.md`），实机截图放 `preview/`，熔断任务的现场快照放 `aborted/`。
 
 ```text
 tasks/
+├── README.md                    # 本说明
+├── visual_spec.template.md      # 视觉基线模板（视觉/交互类任务用）
 └── YYYY-MM-DD-<task-slug>/
-    ├── brief.md    # 目标、范围、验收标准、禁止项、分工
-    ├── thread.md   # 派单、成员原始回复、只读审查意见
-    └── report.md   # 结论、分工与产物、验证、未覆盖项
+    ├── brief.md                 # 目标、范围、验收标准、禁止项、分工
+    ├── thread.md                # 派单、成员原始回复、只读审查意见
+    ├── report.md                # 结论、分工与产物、验证、未覆盖项
+    ├── visual_spec.md           # 可选：视觉基线（视觉/交互类任务）
+    ├── review_<成员>.md          # 可选：独立审查意见原文
+    ├── preview/                 # 可选：最小切片与终版实机截图
+    └── aborted/                 # 可选：熔断/中止时的现场快照
 ```
 
 ## brief.md 模板
@@ -43,4 +49,12 @@ tasks/
 - 未覆盖项 / 待决事项：
 ```
 
-不要把凭据、个人标识或未经授权的业务资料写入留痕文件。仓库根目录 `.gitignore` 默认忽略日期任务目录，公开仓库只保留本说明文件。
+## visual_spec.md（视觉/交互类任务）
+
+复制 `tasks/visual_spec.template.md` 到任务目录，填写画布与比例、关键视口/机位、色板与材质、光照、构图要求、参考锚定物、交互与动效、明确禁止项与验收证据清单。它是第 6 节视觉门禁的对照标准：没有它，`VISUAL-PASS` 没有依据。
+
+`preview/` 存放实机截图与交互证据（逐帧序列、录屏、自动化用例记录）；`aborted/` 存放熔断或中止时的现场快照，用于事后追溯，不得覆盖他人已有的改动。
+
+## 不要写入的内容
+
+不要把凭据、个人标识、内部路径或未经授权的业务资料写入留痕文件。仓库根目录 `.gitignore` 默认忽略日期任务目录，公开仓库只保留本说明文件与 `visual_spec.template.md`。

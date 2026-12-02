@@ -24,8 +24,11 @@ Running multiple AI assistants in parallel usually breaks down in four places:
 - **Hard Routing Gate** — For any new task—or any instruction that alters goals, scope, or approach—decide between solo and team execution before invoking tools. Solo execution requires all three: a clear goal, deterministic actions with low rework cost, and no external impact.
 - **Six-Step Loop** — Decompose → Dispatch → Execute → Read-Only Peer Review → Audit Trail & Automated Verification → Concise Delivery.
 - **Single-Writer Rule** — Define strict file boundaries before running tasks in parallel; only one member writes to any given file at a time.
+- **Liveness Contract** — Every dispatch states when an acknowledgement is due, what a finished result looks like, and how to probe plus how to isolate safely. Silence means only that receipt was never confirmed; it does not prove the work never started. Probe before deciding, and never hand the same target to a second writer until the original writer is confirmed stopped or its write access is verifiably isolated — until then, only prepare a separate copy.
+- **Circuit Break & Write-Lock Revocation** — Announcing a stop is not the same as revoking write access. Before anyone else takes over, confirm the original writer has stopped or that write access or the working copy is verifiably isolated; take a snapshot first and keep existing work, never discard it to force a clean baseline.
 - **Bounded Review** — At most two rounds of read-only peer review, flagging only genuine S1/S2 issues, which are fixed by the original implementer.
-- **Swap on Failure** — If a member call fails once, switch to another member immediately instead of retrying the same error.
+- **Visual Gate** — Anchor the look first (`visual_spec.md`), review a real render of the minimum viable slice, and require both automated checks and a non-regressed final render before delivery. When the deliverable animates or responds, attach interaction and motion evidence and show that the result meets the acceptance criteria.
+- **Swap on Failure (with an isolation precondition)** — If a member call fails once, switch to another member instead of retrying the same error; but before switching, confirm the original writer has stopped or that write access or the working copy is verifiably isolated. Until then, prepare a separate copy only and never take over the same target concurrently (see "Circuit Break & Write-Lock Revocation" in the template).
 - **Delivery Attribution** — Open every deliverable by stating whether it is a "Solo Recommendation" or "Team Consensus," and report verification results honestly.
 - **Traffic-Light Boundaries** — **Green**: execute within agreed scope. **Yellow**: present conclusions, options, and a recommendation, then wait for a decision. **Red**: require explicit approval for that specific action.
 - **Stop on Pause** — Halt immediately upon receiving a pause instruction and preserve the current state as-is.
@@ -36,7 +39,7 @@ Running multiple AI assistants in parallel usually breaks down in four places:
 1. Copy the files from this repository into the root of your own collaboration repository.
 2. Fill out [Team.template.md](Team.template.md) (members and channels) and [PROJECTS.template.md](PROJECTS.template.md) (project registry) as needed, and use [SOP.template.md](SOP.template.md) as your workflow baseline.
 3. Add the contents of [GLOBAL_RULE.snippet.md](GLOBAL_RULE.snippet.md) to your primary assistant's global rules file (such as `AGENTS.md`, `CLAUDE.md`, or equivalent) so the rules apply to every session.
-4. When starting a medium or large task, create a dated task directory following [tasks/README.md](tasks/README.md): write `brief.md` first, then dispatch, log, verify, and deliver.
+4. When starting a medium or large task, create a dated task directory following [tasks/README.md](tasks/README.md): write `brief.md` first, then dispatch, log, verify, and deliver. For visual or interactive work, write `visual_spec.md` first (template: `tasks/visual_spec.template.md`).
 
 For a complete end-to-end walkthrough (how a realistic feature task moves from start to finish) and the 10 most common pitfalls for newcomers, see [FAQ.md](FAQ.md).
 
@@ -52,10 +55,12 @@ For a complete end-to-end walkthrough (how a realistic feature task moves from s
 ├── PROJECTS.template.md       # Project registry template
 ├── GLOBAL_RULE.snippet.md     # Compact snippet to paste into global rules files
 ├── CONTRIBUTING.md            # Contribution guidelines and requirements
+├── CHANGELOG.md               # Version history
 ├── LICENSE                    # MIT
 ├── .gitignore
 └── tasks/
-    └── README.md              # Task audit-trail directory spec (brief / thread / report templates)
+    ├── README.md              # Task audit-trail directory spec (brief / thread / report / visual_spec)
+    └── visual_spec.template.md # Visual baseline template (visual and interactive tasks)
 ```
 
 ## Keep Private Logs Out of Public Repositories
