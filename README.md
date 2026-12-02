@@ -1,5 +1,7 @@
 # The Co-Work Compendium
 
+**简体中文** | [English](README.en.md)
+
 **一套可直接复制的多 AI 协作模板：让多个助手按同一套流程拆单、分工、互审、留痕，最后交付一个有据可查的结果。**
 
 不绑定任何具体厂商或模型——工具可插拔，规则不变。
@@ -42,7 +44,8 @@
 
 ```text
 .
-├── README.md                  # 本文件
+├── README.md                  # 本文件（简体中文）
+├── README.en.md               # 英文版说明（English）
 ├── FAQ.md                     # 5 分钟实战案例 + 10 个避坑 FAQ
 ├── SOP.template.md            # 协作规程模板（六步闭环、红绿灯、留痕）
 ├── Team.template.md           # 团队成员与通道模板（占位符填写）
