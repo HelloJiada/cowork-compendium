@@ -1,0 +1,3 @@
+# Keep this public directory guide; keep dated task logs out of the repository.
+tasks/20*
+!tasks/README.md
