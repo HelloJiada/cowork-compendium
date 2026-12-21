@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>共事录 · The Co-Work Compendium</title>
+<style>
+:root{--ink:#232627;--muted:#686E72;--red:#AC4539;--line:#E4E7E8;--song:'Songti SC','STSong','SimSun',serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:#fff;color:var(--ink);margin:0;font:15px/1.65 system-ui,sans-serif;overflow-wrap:anywhere}
+main{max-width:1200px;width:calc(100% - 64px);margin:65px auto 80px}
+header,.top,.family{display:flex;justify-content:space-between}
+header{align-items:flex-end;padding-bottom:36px;border-bottom:1px solid var(--line);gap:10px;flex-wrap:wrap}
+h1,h2,h3,p,dl,dd,pre{margin:0}
+h1{font:normal 46px/69px var(--song);letter-spacing:5px}
+header p{font:17px/28px Georgia,serif;color:var(--muted)}
+header>span{font-size:14px;color:var(--muted)}
+h2{font:normal 23px/35px var(--song);margin:36px 0 21px}
+button,summary{cursor:pointer;font:inherit;color:inherit;background:white;border:none;padding:0;text-align:left}
+:focus-visible{outline:2px solid var(--red);outline-offset:3px}
+.cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:20px}
+.card{display:flex;flex-direction:column;gap:14px;min-height:202px;border:1px solid var(--line);border-radius:3px 32px 3px 3px;padding:22px}
+.card:hover,.card[aria-expanded=true]{border-color:var(--red)}
+.card>span{width:100%}
+.top{height:76px}
+.top img{object-fit:contain;max-width:75%}
+.seal{writing-mode:vertical-rl;background:var(--red);color:white;text-align:center;font:14px/23px var(--song);height:60px;width:23px;letter-spacing:2px;border-radius:3px}
+.card strong{font:normal 28px/42px var(--song)}
+.family{align-items:center;color:var(--muted);font:15px/23px system-ui,sans-serif}
+.pm{font-size:13px;line-height:20px;color:var(--red);border:1px solid;border-radius:3px;padding:0 5px}
+.badges{display:flex;align-items:center;gap:6px}
+.cool{font-size:13px;line-height:20px;font-weight:600;color:#fff;background:var(--red);border-radius:3px;padding:0 7px;white-space:nowrap}
+#shared,details{border:1px solid var(--line);border-radius:3px}
+#shared{margin-top:20px;padding:28px}
+article,.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:44px}
+h3{font:normal 20px/30px var(--song);margin-bottom:14px}
+dl{display:grid;grid-template-columns:minmax(94px,auto) 1fr;gap:12px 24px}
+dt{color:var(--muted)}
+article p+p{margin-top:14px}
+.folds{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);margin-top:36px}
+summary{display:flex;align-items:center;justify-content:space-between;font:normal 21px/75px var(--song);padding:0 28px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::after{content:'＋';color:var(--muted)}
+details[open]>summary::after{content:'−'}
+.profiles{margin-top:18px;overflow-wrap:anywhere}
+.profiles>summary{font:inherit;padding:12px 16px}
+.profiles dl{padding:0 16px 16px;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}
+.profiles small{display:block;color:var(--muted)}
+.split+h3{margin-top:28px}
+.inside{padding:0 28px 28px}
+[role=tablist]{display:flex;gap:32px;overflow-x:auto;border-bottom:1px solid var(--line)}
+[role=tab]{white-space:nowrap;min-height:48px;border-bottom:2px solid transparent;outline-offset:-3px}
+[role=tab][aria-selected=true]{color:var(--red);border-color:currentColor}
+[role=tabpanel]{padding-top:24px}
+[role=tabpanel]>p{margin-top:16px;color:var(--muted)}
+pre{margin-top:16px;white-space:pre-wrap;max-height:55vh;overflow:auto;font-size:14px}
+.controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--muted);padding-bottom:16px}
+.controls span{flex:1 0 min(100%,300px);font-size:14px}
+.controls button{min-width:40px;min-height:40px;padding:0 10px;text-align:center;border:1px solid var(--line);border-radius:4px}
+.controls button:hover{border-color:var(--red);color:var(--red)}
+.controls output{width:48px;text-align:center}
+.canvas{overflow:auto;max-height:76vh;border-top:1px solid var(--line);padding:18px 0;line-height:normal}
+.drawing{margin:auto}
+.drawing svg{display:block;width:100%;max-width:none!important;height:auto}
+.model-rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:24px;margin-top:24px}
+.model-rules>div{border-top:1px solid var(--line);padding-top:16px}
+.model-rules p+p{margin-top:12px}
+@media(max-width:1020px){.cards{grid-template-columns:repeat(3,minmax(0,1fr))}article,.split{grid-template-columns:minmax(0,1fr);gap:24px}li+li::before{margin:0 10px}}
+@media(max-width:740px){main{width:calc(100% - 32px);margin:30px auto}header{padding-bottom:24px}h2{margin:24px 0 14px}.cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.card{padding:14px;min-height:184px}.card strong{font-size:24px}.top img{max-width:calc(100% - 27px)}.cool{font-size:12px;padding:0 5px}.folds{margin-top:24px;gap:12px}summary{padding:0 16px;line-height:62px}.inside{padding:0 16px 20px}#shared{padding:16px}[role=tablist]{gap:20px}dl{grid-template-columns:1fr;gap:2px}dd+dt{margin-top:10px}ol{flex-direction:column;text-align:center;margin:0}li+li::before{content:'↓';display:block}}
+@media(max-width:740px){[role=tablist]{flex-wrap:wrap;gap:0 20px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>共事录</h1><p lang="en">The Co-Work Compendium</p></div><span>更新于　<time>$generated</time></span></header>
+<section><h2>团队成员</h2>
+<div class="cards">$cards</div>
+<div id="shared" aria-live="polite" hidden>$panels</div></section>
+<div class="folds">$folds</div>
+</main>
+<script>
+const shared = document.getElementById('shared');
+const cards = [...document.querySelectorAll('.card')];
+cards.forEach((card, index) => card.addEventListener('click', () => {
+  const show = card.getAttribute('aria-expanded') !== 'true';
+  cards.forEach((button, i) => {
+    const selected = show && i === index;
+    button.setAttribute('aria-expanded', String(selected));
+    shared.children[i].hidden = !selected;
+  });
+  shared.hidden = !show;
+  if (show && shared.getBoundingClientRect().top > innerHeight - 80)
+    shared.scrollIntoView({block:'start'});
+}));
+document.querySelectorAll('[role=tablist]').forEach(list => {
+  const tabs = [...list.children];
+  function select(tab) {
+    tabs.forEach(button => {
+      button.tabIndex = button === tab ? 0 : -1;
+      button.setAttribute('aria-selected', String(button === tab));
+      document.getElementById(button.getAttribute('aria-controls')).hidden = button !== tab;
+    });
+    tab.focus();
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => select(tab));
+    tab.addEventListener('keydown', event => {
+      const positions = {ArrowLeft:(i+tabs.length-1)%tabs.length, ArrowRight:(i+1)%tabs.length, Home:0, End:tabs.length-1};
+      if (!Object.hasOwn(positions, event.key)) return;
+      event.preventDefault();
+      select(tabs[positions[event.key]]);
+    });
+  });
+});
+</script>
+<script src="$mermaid_src"></script>
+<script>
+const flows = document.getElementById('flow-0').closest('details');
+if (window.mermaid) mermaid.initialize({startOnLoad:false, securityLevel:'strict', theme:'base',
+  themeVariables:{background:'#ffffff',primaryColor:'#ffffff',secondaryColor:'#ffffff',tertiaryColor:'#ffffff',
+    primaryTextColor:'#232627',primaryBorderColor:'#b4bcc0',lineColor:'#90999e',edgeLabelBackground:'#fff',
+    fontFamily:'system-ui, sans-serif',fontSize:'17px'},
+  flowchart:{htmlLabels:false,curve:'basis',nodeSpacing:42,rankSpacing:54,padding:14,useMaxWidth:false}});
+flows.querySelectorAll('.chart').forEach((chart, i) => {
+  const panel = chart.parentElement;
+  const canvas = chart.querySelector('.canvas');
+  const drawing = chart.querySelector('.drawing');
+  const source = chart.querySelector('template').content.textContent;
+  let busy=false, width=0, zoom=100;
+  function resize(reset) {
+    const base = Math.min(width, Math.max(width*.86, canvas.clientWidth));
+    drawing.style.width = (base*zoom/100)+'px';
+    chart.querySelector('output').value = zoom+'%';
+    if (reset) {
+      canvas.scrollLeft = (canvas.scrollWidth-canvas.clientWidth)/2;
+      canvas.scrollTop = 0;
+    }
+  }
+  async function show() {
+    if (!flows.open || panel.hidden || busy || width) return;
+    busy = true;
+    try {
+      const result = await mermaid.render('mechanism'+i, source);
+      drawing.innerHTML = result.svg;
+      width = drawing.querySelector('svg').viewBox.baseVal.width;
+      resize(true);
+    } catch (error) {
+      drawing.textContent = '流程图未加载，请检查本地 Mermaid 文件。';
+      console.error(error);
+    } finally {busy=false;}
+  }
+  flows.addEventListener('toggle', show);
+  new MutationObserver(show).observe(panel,{attributes:true,attributeFilter:['hidden']});
+  chart.querySelectorAll('[data-zoom]').forEach(button => button.addEventListener('click', () => {
+    if (!width) return;
+    const delta = Number(button.dataset.zoom);
+    zoom = delta ? Math.max(20,Math.min(240,zoom+20*delta)) : 100;
+    resize(!delta);
+  }));
+  show();
+});
+</script>
+</body>
+</html>

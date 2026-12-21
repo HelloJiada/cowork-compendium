@@ -1,3 +1,20 @@
 # Keep this public directory guide; keep dated task logs out of the repository.
 tasks/20*
 !tasks/README.md
+state/
+runs/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+reports/
+
+# Include source tests and the static site when a global ignore rule hides their directories.
+!/tests/
+!/docs/
+!/docs/index.html
+!/docs/assets/
+!/docs/assets/members/
+!/docs/assets/members/*.svg
+!/docs/vendor/
+!/docs/vendor/mermaid.min.js

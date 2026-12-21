@@ -2,9 +2,11 @@
 
 **简体中文** | [English](README.en.md)
 
-**一套可直接复制的多 AI 协作模板：让多个助手按同一套流程拆单、分工、互审、留痕，最后交付一个有据可查的结果。**
+**一套可直接复制的多 AI 协作模板和开源中台：让多个助手按同一套流程拆单、分工、互审、留痕，最后交付一个有据可查的结果。**
 
 不绑定任何具体厂商或模型——工具可插拔，规则不变。
+
+[可视化总览（GitHub Pages）](https://hellojiada.github.io/cowork-compendium/) · [离线页面](docs/index.html)
 
 ---
 
@@ -43,6 +45,32 @@
 
 完整的端到端示例（一个真实形状的功能任务怎么从头走到尾）和新手最常见的 10 个坑，见 **[FAQ.md](FAQ.md)**。
 
+## 运行开源中台
+
+在仓库根目录用 Python 3.10+ 查看团队、路由和门禁。核心 CLI 无第三方依赖。
+
+```bash
+python3 -B manage.py status --json
+python3 -B manage.py guide --json
+python3 -B manage.py gate check-role --author claude --reviewer deepseek
+```
+
+- [`src/cowork/`](src/cowork/) 实现配置校验、任务分类与路由、派单、PM 看板、会话绑定、额度与缓存。[`manage.py`](manage.py) 是本地 CLI 入口。
+- [`gate.py`](src/cowork/gate.py) 和 [`dispatch.py`](src/cowork/dispatch.py) 执行 Code-First 门禁、角色检查和交付证据校验。复核走跨家族只读通道。大米饭使用 `deepseek_ro` 复核，`deepseek_rw` 限通过门禁的代码与脚本任务。
+- [`mcp_server.py`](src/cowork/mcp_server.py) 暴露同步派单、异步任务、只读审查和门禁工具。安装可选依赖 `python3 -m pip install -e '.[mcp]'` 后，以 `python3 -B tools/cowork_mcp.py --transport stdio` 接入本地 MCP 客户端。HTTP 入口及工具见 [功能索引](references/feature-map.md)。
+- [`config/team.json`](config/team.json) 定义脱敏后的成员、模型、审核家族与路由，[`config/guide.json`](config/guide.json) 提供协作指南。成员默认启用，实际派单需要安装并配置对应 CLI。运行产物保存在 `state/`、`runs/` 等本地目录。
+
+## 可视化总览
+
+直接双击 `docs/index.html` 可离线浏览成员、任务路由、审核机制与模型配置。页面随附 SVG 和 Mermaid。部署 GitHub Pages 时选择分支的 `/docs` 目录作为来源。
+
+```bash
+python3 -B tools/sync_code_first_skill.py
+python3 -B tools/render_compendium_html.py --out docs/index.html
+```
+
+公开页面由仓库配置生成，排除本机会话和额度状态。
+
 ## 目录结构
 
 ```text
@@ -54,6 +82,14 @@
 ├── Team.template.md           # 团队成员与通道模板（占位符填写）
 ├── PROJECTS.template.md       # 项目登记模板
 ├── GLOBAL_RULE.snippet.md     # 可粘贴进全局规则文件的精简片段
+├── manage.py                  # CLI 入口
+├── src/cowork/                # 协作中台、Code-First 门禁和 MCP Server
+├── config/                    # 成员、路由、指南和 DeepSeek 配档
+├── .agents/skills/            # Code-First 协作技能
+├── references/                # 功能与入口索引
+├── tools/                     # MCP 启动、配置同步和页面生成
+├── tests/                     # 单元测试
+├── docs/                      # GitHub Pages 与离线资源
 ├── CONTRIBUTING.md            # 参与贡献的方式与要求
 ├── CHANGELOG.md               # 版本变更记录
 ├── LICENSE                    # MIT

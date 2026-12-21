@@ -1,0 +1,1149 @@
+"""Unified Code-First CLI for The Co-Work Compendium."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import contextlib
+import io
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+from . import budget, dispatch, gate, locks, quota, router, sessions, terminal as terminal_io
+from .config import DEEPSEEK_PATCH_DIR, ROOT, STATE_DIR, TEAM_FILE, load_guide, load_team, resolve_active_pm, resolve_main_cli
+from .taxonomy import taxonomy_payload
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise ValueError(message)
+
+
+_SYNTAX_CACHE: dict[tuple[str, int, int, int, int], str | None] = {}
+
+
+_FINGERPRINT_UNTRACKED_PREFIXES = (b"src/", b"tests/", b"config/", b"tools/")
+_FINGERPRINT_UNTRACKED_FILES = frozenset({b"manage.py"})
+
+
+def workspace_fingerprint(root: Path = ROOT) -> dict[str, Any] | None:
+    """Hash tracked worktree changes and untracked core source/config/test files without updating the git index."""
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    try:
+        def git(*args: str) -> bytes:
+            return subprocess.check_output(["git", "-C", str(root), *args], env=env, stderr=subprocess.DEVNULL)
+        output = git("status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z")
+        records = output.split(b"\0")
+        head = "(initial)"
+        paths: set[bytes] = set()
+        i = 0
+        while i < len(records):
+            record = records[i]
+            if not record:
+                i += 1
+                continue
+            if record.startswith(b"# branch.oid "):
+                head = record[len(b"# branch.oid "):].decode("ascii")
+            elif record.startswith(b"1 "):
+                # Ordinary records have eight fixed fields followed by the path.
+                fields = record.split(b" ", 8)
+                if len(fields) != 9:
+                    raise ValueError("invalid porcelain v2 ordinary record")
+                paths.add(fields[8])
+            elif record.startswith(b"2 "):
+                # Rename records have nine fixed fields followed by the new path;
+                # the original path is the next NUL-separated field.
+                fields = record.split(b" ", 9)
+                if len(fields) != 10:
+                    raise ValueError("invalid porcelain v2 rename record")
+                paths.add(fields[9])
+                i += 1
+                if i >= len(records) or not records[i]:
+                    raise ValueError("missing porcelain v2 original rename path")
+                paths.add(records[i])
+            elif record.startswith(b"u "):
+                fields = record.split(b" ", 10)
+                if len(fields) != 11:
+                    raise ValueError("invalid porcelain v2 unmerged record")
+                paths.add(fields[10])
+            elif record.startswith(b"? "):
+                untracked = record[2:]
+                if untracked in _FINGERPRINT_UNTRACKED_FILES or untracked.startswith(_FINGERPRINT_UNTRACKED_PREFIXES):
+                    paths.add(untracked)
+            i += 1
+        if head == "(initial)":
+            try:
+                head = git("rev-parse", "HEAD").strip().decode("ascii")
+            except subprocess.CalledProcessError:
+                pass
+        digest = hashlib.sha256()
+        for raw in sorted(paths):
+            path = root / os.fsdecode(raw)
+            if path.is_symlink():
+                content = b"L" + os.fsencode(os.readlink(path))
+            elif path.is_file():
+                content = b"F" + path.read_bytes()
+            elif path.is_dir():
+                content = b"D"
+            else:
+                content = b"X"
+            digest.update(len(raw).to_bytes(8, "big") + raw + len(content).to_bytes(8, "big") + content)
+        return {"git_head": head, "dirty_sha256": digest.hexdigest(), "dirty_files": len(paths)}
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError):
+        return None
+
+
+def status(main_cli: str | None = None, main_session_id: str | None = None) -> dict[str, Any]:
+    team = load_team()
+    databases: dict[str, Any] = {}
+    for name in team.get("databases", ()):
+        path = STATE_DIR / name
+        exists = path.is_file() and not path.is_symlink()
+        databases[name] = {"exists": exists, "size_bytes": path.stat().st_size if exists else None}
+    paused_members = {
+        ident: cfg.get("paused_reason", "")
+        for ident, cfg in team["members"].items()
+        if cfg.get("paused") is True
+    }
+    return {
+        "ok": True,
+        "schema_version": team.get("schema_version", 2),
+        "config": str(TEAM_FILE),
+        "member_count": len(team["members"]),
+        "pm": resolve_active_pm(team, main_cli=resolve_main_cli(main_cli, main_session_id)),
+        "paused_members": paused_members,
+        "databases": databases,
+        "locks": locks.list_locks(team=team)["pools"],
+        "quota_cooldowns": quota.list_cooldowns(prune=False)["active"],
+    }
+
+
+def syntax_audit() -> dict[str, Any]:
+    checked = 0
+    errors: list[dict[str, str]] = []
+    targets = (
+        [ROOT / "manage.py"]
+        + sorted((ROOT / "src" / "cowork").glob("*.py"))
+        + sorted((ROOT / "tools").glob("*.py"))
+        + sorted((ROOT / "tests").glob("*.py"))
+    )
+    for path in targets:
+        if path.is_symlink() or not path.is_file():
+            continue
+        checked += 1
+        try:
+            resolved = path.resolve()
+            stat = resolved.stat()
+            key = (str(resolved), stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+            if key not in _SYNTAX_CACHE:
+                try:
+                    ast.parse(resolved.read_text(encoding="utf-8"), filename=str(path))
+                except (SyntaxError, UnicodeDecodeError, OSError) as exc:
+                    _SYNTAX_CACHE[key] = str(exc)
+                else:
+                    _SYNTAX_CACHE[key] = None
+            error = _SYNTAX_CACHE[key]
+            if error is not None:
+                errors.append({"file": str(path), "error": error})
+        except (SyntaxError, UnicodeDecodeError, OSError, RuntimeError) as exc:
+            errors.append({"file": str(path), "error": str(exc)})
+    return {"ok": not errors, "checked": checked, "errors": errors}
+
+
+def _discover_test_targets() -> list[str]:
+    targets: list[str] = []
+    for folder in (ROOT / "tests", ROOT / "tools"):
+        if folder.is_dir():
+            for path in sorted(folder.glob("test_*.py")):
+                targets.append(str(path))
+    return targets
+
+
+def check() -> dict[str, Any]:
+    started = time.perf_counter()
+    result = status()
+    syntax = syntax_audit()
+    result["syntax"] = syntax
+    test_files = _discover_test_targets()
+    test_dirs = [ROOT / "tests", ROOT / "tools"]
+    original_path = list(sys.path)
+    original_cwd = Path.cwd()
+    original_dont_write_bytecode = sys.dont_write_bytecode
+    output = io.StringIO()
+    stderr = io.StringIO()
+    test_result = None
+    test_error = None
+    for folder in reversed([ROOT, ROOT / "src", *test_dirs]):
+        if str(folder) not in sys.path:
+            sys.path.insert(0, str(folder))
+    sys.dont_write_bytecode = True
+    try:
+        os.chdir(ROOT)
+        loader = unittest.TestLoader()
+        suite = unittest.TestSuite()
+        for folder in test_dirs:
+            if folder.is_dir():
+                suite.addTests(loader.discover(str(folder), pattern="test_*.py", top_level_dir=str(folder)))
+        with contextlib.redirect_stdout(output):
+            test_result = unittest.TextTestRunner(stream=stderr, verbosity=2).run(suite)
+        if test_result.testsRun == 0:
+            test_error = "unittest discovery ran 0 tests"
+    except Exception as exc:
+        test_error = f"unittest discovery/runner failed: {type(exc).__name__}: {exc}"
+    finally:
+        os.chdir(original_cwd)
+        sys.dont_write_bytecode = original_dont_write_bytecode
+        sys.path[:] = original_path
+    test_returncode = 0 if test_result is not None and test_result.wasSuccessful() and test_error is None else 1
+    if test_error:
+        stderr.write(test_error + "\n")
+    skipped = len(test_result.skipped) if test_result is not None else 0
+    if skipped:
+        test_returncode = 1
+        stderr.write("skipped tests are forbidden in check\n")
+    result["tests"] = {
+        "runner": "unittest",
+        "files": len(test_files),
+        "returncode": test_returncode,
+        "skipped": skipped,
+        "output": output.getvalue(),
+        "stderr": stderr.getvalue(),
+    }
+    result["ok"] = (
+        syntax["ok"]
+        and test_returncode == 0
+        and all(item["exists"] for item in result["databases"].values())
+    )
+    result["workspace_fingerprint"] = workspace_fingerprint()
+    result["duration_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    return result
+
+
+def _http_mcp_health() -> dict[str, Any]:
+    offline = {"running": False, "pid": None, "ok": True, "stale": False}
+    try:
+        pid_file = Path(os.getenv("COWORK_MCP_PID_FILE") or STATE_DIR / "cowork_http_mcp.pid")
+        raw = pid_file.read_text(encoding="ascii").strip()
+        if not raw.isdecimal() or (pid := int(raw)) <= 0:
+            return offline
+    except (OSError, ValueError):
+        return offline
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, OverflowError):
+        return {**offline, "pid": pid}
+    except PermissionError:
+        pass
+
+    result = {"running": True, "pid": pid, "ok": False, "stale": False}
+    try:
+        from .mcp_server import probe_http_mcp
+        host = os.getenv("COWORK_MCP_HOST") or "127.0.0.1"
+        port = os.getenv("COWORK_MCP_PORT") or "8765"
+        path = os.getenv("COWORK_MCP_PATH") or "/mcp"
+        probe = probe_http_mcp(f"http://{host}:{port}/{path.lstrip('/')}", expected_pid=pid)
+        stale = bool(probe.get("stale") or (probe.get("runtime") or {}).get("stale"))
+        result.update(stale=stale, ok=probe.get("ok") is True and not stale,
+                      errors=probe.get("errors", []))
+    except Exception as exc:
+        result["errors"] = [f"{type(exc).__name__}: {exc}"]
+    return result
+
+
+def _http_mcp_e2e(mcp_http: dict[str, Any]) -> dict[str, Any]:
+    if not mcp_http.get("running"):
+        return {
+            "ok": False,
+            "error": "HTTP MCP server is not running; start it with tools/restart_cowork_http_mcp.sh",
+        }
+    try:
+        from .mcp_server import probe_http_mcp_e2e
+        host = os.getenv("COWORK_MCP_HOST") or "127.0.0.1"
+        port = os.getenv("COWORK_MCP_PORT") or "8765"
+        path = os.getenv("COWORK_MCP_PATH") or "/mcp"
+        url = f"http://{host}:{port}/{path.lstrip('/')}"
+        return probe_http_mcp_e2e(url, expected_pid=mcp_http.get("pid"))
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def doctor(*, e2e: bool = False) -> dict[str, Any]:
+    team = load_team()
+    probe = dispatch.probe_team(team)
+    deepseek_levels = team["members"]["deepseek"]["cli"].get("effort_levels", [])
+    patches = {lvl: (DEEPSEEK_PATCH_DIR / f"{lvl}.yml").is_file() for lvl in deepseek_levels}
+    st = status()
+    active_pm = st["pm"]
+    required = [team["members"][name]["cli"]["executable"] for name in ("claude", "codex")]
+    required.extend(["ego-browser", "ds", "deepseek"])
+    pm_cli = team["members"][active_pm].get("cli")
+    if pm_cli and pm_cli["executable"] not in required:
+        required.append(pm_cli["executable"])
+    required_binaries = {k: probe["binaries"].get(k) for k in required}
+    binaries_ok = all(
+        path for name, path in required_binaries.items() if name not in ("ds", "deepseek")
+    ) and bool(required_binaries["ds"] or required_binaries["deepseek"])
+    ok = binaries_ok and all(patches.values()) and all(d["exists"] for d in st["databases"].values())
+    mcp_http = _http_mcp_health()
+    result: dict[str, Any] = {
+        "ok": ok and mcp_http["ok"],
+        "mcp_http": mcp_http,
+        "python": sys.version.split()[0],
+        "config": str(TEAM_FILE),
+        "deepseek_patches": patches,
+        "binaries": probe["binaries"],
+        "required_binaries": required_binaries,
+        "databases": st["databases"],
+    }
+    if e2e:
+        e2e_result = _http_mcp_e2e(mcp_http)
+        result["e2e"] = e2e_result
+        result["ok"] = result["ok"] and bool(e2e_result.get("ok"))
+    return result
+
+
+_CORE_PREFLIGHT_DIRS = frozenset({"src", "tests", "config", "tools"})
+_CORE_PREFLIGHT_PREFIXES = ("src/", "tests/", "config/", "tools/")
+_CORE_PREFLIGHT_FILES = frozenset({"manage.py"})
+_IGNORED_NOISE_PARTS = frozenset({"__pycache__", ".venv", ".pytest_cache", ".mypy_cache", "node_modules"})
+_IGNORED_NOISE_SUFFIXES = (".pyc", ".pyo")
+_SECRET_MAX_BYTES = 512 * 1024
+_SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+    ("openai_like_key", re.compile(r"\bsk-(?:proj-|live-)?[A-Za-z0-9_-]{24,}\b")),
+    ("github_pat", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+)
+
+
+def _is_core_preflight_path(rel_path: str) -> bool:
+    clean = rel_path.rstrip("/")
+    if not clean:
+        return False
+    parts = clean.split("/")
+    if any(part in _IGNORED_NOISE_PARTS for part in parts):
+        return False
+    if parts[-1] == ".DS_Store" or clean.endswith(_IGNORED_NOISE_SUFFIXES):
+        return False
+    return (
+        clean in _CORE_PREFLIGHT_FILES
+        or clean in _CORE_PREFLIGHT_DIRS
+        or any(clean.startswith(prefix) for prefix in _CORE_PREFLIGHT_PREFIXES)
+    )
+
+
+def _scan_file_for_secrets(root: Path, rel_path: str) -> list[dict[str, Any]]:
+    target = root / rel_path
+    try:
+        if target.is_symlink() or not target.is_file():
+            return []
+        if target.stat().st_size > _SECRET_MAX_BYTES:
+            return []
+        raw = target.read_bytes()
+    except OSError:
+        return []
+    if b"\x00" in raw:
+        return []
+    text = raw.decode("utf-8", errors="replace")
+    findings: list[dict[str, Any]] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        for rule_name, pattern in _SECRET_RULES:
+            if pattern.search(line):
+                findings.append({"file": rel_path, "line": line_no, "rule": rule_name})
+    return findings
+
+
+def git_preflight(root: Path = ROOT) -> dict[str, Any]:
+    """Read-only preflight check for ignored core files, untracked core files, and obvious secrets."""
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    try:
+        output = subprocess.check_output(
+            [
+                "git", "-C", str(root),
+                "status", "--porcelain=v2", "--ignored=matching", "--untracked-files=all", "-z",
+            ],
+            env=env,
+            stderr=subprocess.PIPE,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {
+            "ok": False,
+            "root": str(root),
+            "error": f"git status failed: {exc}",
+            "hint": "确认目标目录是有效 Git 仓库且本机 git 可执行。",
+        }
+
+    records = output.split(b"\0")
+    ignored_core: set[str] = set()
+    untracked_core: set[str] = set()
+    scan_candidates: set[str] = set()
+    i = 0
+    while i < len(records):
+        record = records[i]
+        if not record:
+            i += 1
+            continue
+        if record.startswith(b"1 "):
+            fields = record.split(b" ", 8)
+            if len(fields) == 9:
+                scan_candidates.add(os.fsdecode(fields[8]))
+        elif record.startswith(b"2 "):
+            fields = record.split(b" ", 9)
+            if len(fields) == 10:
+                scan_candidates.add(os.fsdecode(fields[9]))
+                i += 1
+        elif record.startswith(b"u "):
+            fields = record.split(b" ", 10)
+            if len(fields) == 11:
+                scan_candidates.add(os.fsdecode(fields[10]))
+        elif record.startswith(b"? "):
+            rel = os.fsdecode(record[2:])
+            if _is_core_preflight_path(rel):
+                untracked_core.add(rel)
+                scan_candidates.add(rel)
+        elif record.startswith(b"! "):
+            rel = os.fsdecode(record[2:])
+            if _is_core_preflight_path(rel):
+                target = root / rel.rstrip("/")
+                if not target.is_symlink():
+                    ignored_core.add(rel)
+        i += 1
+
+    secret_findings: list[dict[str, Any]] = []
+    for rel in sorted(scan_candidates):
+        secret_findings.extend(_scan_file_for_secrets(root, rel))
+
+    ignored_list = sorted(ignored_core)
+    untracked_list = sorted(untracked_core)
+    ok = not ignored_list and not secret_findings
+    hints: list[str] = []
+    if ignored_list:
+        hints.append("发现核心路径文件被 .gitignore 或全局 gitignore 忽略，请运行 git check-ignore -v <路径> 排查后再决定是否调整规则或强制纳入。")
+    if secret_findings:
+        hints.append("检测到疑似明文密钥或私钥，请先脱敏移除再继续提交。")
+    result: dict[str, Any] = {
+        "ok": ok,
+        "root": str(root),
+        "ignored_core_files": ignored_list,
+        "untracked_core_files": untracked_list,
+        "secret_findings": secret_findings,
+    }
+    if hints:
+        result["hint"] = " ".join(hints)
+    return result
+
+
+def _parse_file_slice(spec: str) -> tuple[str, int | None, int | None]:
+    m = re.match(r"^(.*):(\d+)-(\d+)$", spec.strip())
+    if m:
+        path_str, start_s, end_s = m.group(1), int(m.group(2)), int(m.group(3))
+        if start_s < 1 or end_s < start_s:
+            raise ValueError(f"无效的行号切片: {spec!r}")
+        return path_str, start_s, end_s
+    return spec.strip(), None, None
+
+
+def pack_context(
+    *,
+    goal: str = "",
+    files: list[str] | tuple[str, ...] = (),
+    include_diff: bool = False,
+    max_chars: int = 12000,
+    out: str | Path | None = None,
+    root: Path = ROOT,
+) -> dict[str, Any]:
+    """Zero-token local context packer to prevent cold-start CLIs from scanning the whole repo."""
+    if type(max_chars) is not int or max_chars < 500:
+        raise ValueError("max_chars 须为 >= 500 的整数")
+    root_resolved = Path(root).resolve()
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    header_sections: list[str] = ["# 精简派单上下文（pack-context）"]
+    if goal.strip():
+        header_sections.append(f"## 任务目标\n{goal.strip()}")
+
+    file_sections: list[tuple[str, str]] = []
+    for raw_spec in files:
+        rel_str, start_line, end_line = _parse_file_slice(raw_spec)
+        if not rel_str:
+            raise ValueError("文件路径不能为空")
+        candidate = (root_resolved / rel_str)
+        if candidate.is_symlink():
+            raise ValueError(f"禁止打包软链文件: {rel_str}")
+        resolved = candidate.resolve()
+        try:
+            rel_norm = resolved.relative_to(root_resolved)
+        except ValueError as exc:
+            raise ValueError(f"文件路径超出工作区范围: {rel_str}") from exc
+        if not resolved.is_file():
+            raise ValueError(f"文件不存在: {rel_str}")
+        lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+        if start_line is not None and end_line is not None:
+            selected = lines[start_line - 1 : end_line]
+            header = f"{rel_norm}:{start_line}-{min(end_line, len(lines))}"
+            body = "\n".join(f"{idx}: {line}" for idx, line in enumerate(selected, start=start_line))
+        else:
+            header = str(rel_norm)
+            body = "\n".join(f"{idx}: {line}" for idx, line in enumerate(lines, start=1))
+        file_sections.append((header, f"## 文件：{header}\n```\n{body}\n```"))
+
+    git_sections: list[str] = []
+    try:
+        st = subprocess.check_output(
+            ["git", "-C", str(root_resolved), "status", "--short"],
+            env=env, stderr=subprocess.DEVNULL, text=True,
+        ).strip()
+        diff_stat = subprocess.check_output(
+            ["git", "-C", str(root_resolved), "diff", "--stat"],
+            env=env, stderr=subprocess.DEVNULL, text=True,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        st, diff_stat = "", ""
+    if st:
+        git_sections.append(f"## Git Status\n```\n{st}\n```")
+    if diff_stat:
+        git_sections.append(f"## Git Diff Stat\n```\n{diff_stat}\n```")
+    if include_diff:
+        try:
+            raw_diff = subprocess.check_output(
+                ["git", "-C", str(root_resolved), "diff"],
+                env=env, stderr=subprocess.DEVNULL, text=True,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            raw_diff = ""
+        if raw_diff:
+            diff_cap = max(1000, max_chars // 2)
+            if len(raw_diff) > diff_cap:
+                raw_diff = raw_diff[:diff_cap].rstrip() + f"\n... [diff 已截断，原始共 {len(raw_diff)} 字符]"
+            git_sections.append(f"## Git Diff\n```diff\n{raw_diff}\n```")
+
+    constraint = (
+        "## 范围与控长约束\n"
+        "仅基于上述切片作答，严禁全仓扫描无关文件；无缺陷仅回 APPROVE，"
+        "有缺陷/改动仅列「位置｜结论｜实测证据」且总长<=600字，禁复述背景。"
+    )
+    # Prioritize goal and requested target files before git status/diff sections.
+    ordered_sections = header_sections + [sec for _, sec in file_sections] + git_sections + [constraint]
+    full_text = "\n\n".join(ordered_sections) + "\n"
+    truncated = False
+    if len(full_text) > max_chars:
+        truncated = True
+        tail = "\n\n... [上下文已按 max_chars 截断]\n\n" + constraint + "\n"
+        budget = max(200, max_chars - len(tail))
+        full_text = full_text[:budget].rstrip() + tail
+
+    packed_files: list[str] = []
+    omitted_files: list[str] = []
+    for header, _ in file_sections:
+        if f"## 文件：{header}\n" in full_text:
+            packed_files.append(header)
+        else:
+            omitted_files.append(header)
+
+    out_str: str | None = None
+    if out is not None:
+        out_path = Path(out)
+        if out_path.is_symlink():
+            raise ValueError(f"输出路径不能是软链: {out_path}")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(full_text, encoding="utf-8")
+        out_str = str(out_path)
+
+    return {
+        "ok": True,
+        "chars": len(full_text),
+        "truncated": truncated,
+        "files": packed_files,
+        "omitted_files": omitted_files,
+        "out": out_str,
+        "content": full_text,
+    }
+
+
+def _gate_error_hint(cmd: str | None, reason: str) -> str:
+    text = reason.lower()
+    if "is paused" in text or "已暂停" in text:
+        return "该成员当前在 config/team.json 中处于暂停状态；请改派其他可用成员，或待用户批准后解除 paused。"
+    if "verification evidence" in text:
+        return "重新运行验证，把通过的 JSON 写入非空常规文件（不要用软链），再通过 --verify-evidence 传入。"
+    if "authentication or captcha" in text:
+        return "暂停降级和切池，先解决认证或验证码问题。"
+    if "same-family" in text or "author and reviewer must differ" in text:
+        return "更换为与主写者不同且跨家族的审者。"
+    if "pm author" in text:
+        return "改由非 PM 成员主写；确需降级时提供非空原因及证据文件。"
+    if "web-first review" in text:
+        return "提供匹配作者、任务 ID、冻结文件及其哈希的有效 Web JSON 回执。"
+    if "json evidence required" in text:
+        return "提供所需的 Google Flow / ChatGPT Web 不可用或额度耗尽 JSON 证据。"
+    if "fallback reason required" in text:
+        return "优先使用可用网页通道；确需降级时提供允许的原因与对应证据。"
+    if "known members" in text or "unknown task kind" in text or "invalid choice" in text:
+        return "核对成员名称及任务类型，并使用命令 --help 中列出的有效值。"
+    return f"检查 {cmd or 'gate'} 的参数和证据文件，运行对应命令 --help 后重试。"
+
+
+def _build_gate_parser() -> Parser:
+    parser = Parser(prog="cowork gate")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
+
+    for name in ("check-role", "check-delivery"):
+        p = sub.add_parser(name)
+        p.add_argument("--author", required=True)
+        p.add_argument("--reviewer", required=True)
+        p.add_argument("--pm")
+        p.add_argument("--main-cli")
+        p.add_argument("--main-session-id")
+        p.add_argument("--fallback-reason")
+        p.add_argument("--fallback-evidence")
+        if name == "check-delivery":
+            for option in ("task-dir", "author-log", "review-file"):
+                p.add_argument("--" + option, required=True)
+            p.add_argument("--platform", choices=gate.PLATFORMS, default="generic")
+            p.add_argument("--task-kind", required=True, choices=gate.KINDS)
+            p.add_argument("--web-receipt")
+            p.add_argument("--google-flow-evidence")
+            p.add_argument("--chatgpt-web-evidence")
+            p.add_argument("--require-matching-fingerprint", action="store_true")
+            p.add_argument("--task-id", help="Defaults to the task directory name unless attempt-id is supplied")
+            p.add_argument("--attempt-id", help="Exact dispatch attempt for acceptance attribution")
+            p.add_argument("--verify-evidence", help="Passing runtime verification JSON (nonempty file, not a symlink)")
+
+    d = sub.add_parser("check-dispatch")
+    d.add_argument("--platform", default="generic", choices=gate.PLATFORMS)
+    d.add_argument("--task-kind", required=True, choices=gate.KINDS)
+    d.add_argument("--channel", required=True, choices=gate.ALL_DISPATCH_CHANNELS)
+    d.add_argument("--fallback-reason", choices=gate.FALLBACK_REASONS)
+    d.add_argument("--chatgpt-web-evidence")
+    d.add_argument("--google-flow-evidence")
+    d.add_argument("--context-file")
+    d.add_argument("--require-context-if-exists")
+
+    r = sub.add_parser("check-review")
+    r.add_argument("--platform", default="generic", choices=gate.PLATFORMS)
+    r.add_argument("--task-kind", required=True, choices=gate.KINDS)
+    r.add_argument("--author-family", required=True)
+    r.add_argument("--reviewer-family", required=True)
+    r.add_argument("--web-receipt")
+    r.add_argument("--fallback-reason")
+    r.add_argument("--google-flow-evidence")
+    r.add_argument("--chatgpt-web-evidence")
+    r.add_argument("--expected-task-id")
+    r.add_argument("--expected-frozen-file")
+
+    return parser
+
+
+def _build_lock_parser() -> Parser:
+    parser = Parser(prog="cowork lock")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
+    sub.add_parser("status")
+    acq = sub.add_parser("acquire", description="Acquire an exclusive Web pool lock.")
+    acq.add_argument("--pool", required=True)
+    acq.add_argument("--owner", required=True)
+    acq.add_argument("--task-id", required=True)
+    acq.add_argument("--dry-run", action="store_true", help="Check current availability without creating or reserving a lock")
+    rel = sub.add_parser("release")
+    rel.add_argument("--pool", required=True)
+    rel.add_argument("--owner")
+    rel.add_argument("--force", action="store_true")
+    rel.add_argument("--reclaim-stale", action="store_true")
+    rel.add_argument("--dry-run", action="store_true")
+    return parser
+
+
+_LOCK_PARSER = _build_lock_parser()
+
+
+def _build_quota_parser() -> Parser:
+    parser = Parser(prog="cowork quota")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
+    sub.add_parser("status")
+    set_parser = sub.add_parser("set")
+    set_parser.add_argument("--member", required=True)
+    set_parser.add_argument("--reset-at", required=True)
+    set_parser.add_argument("--reason", default="")
+    clear_parser = sub.add_parser("clear")
+    clear_parser.add_argument("--member", required=True)
+    return parser
+
+
+_QUOTA_PARSER = _build_quota_parser()
+
+
+def quota_main(argv: list[str] | None = None) -> int:
+    try:
+        args = vars(_QUOTA_PARSER.parse_args(argv))
+        command = args.pop("command")
+        if command == "status":
+            result = quota.list_cooldowns()
+        elif command == "set":
+            result = quota.set_cooldown(**args)
+        else:
+            result = quota.clear_cooldown(**args)
+    except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
+        result = {"ok": False, "reason": str(exc)}
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
+
+
+def gate_main(argv: list[str] | None = None) -> int:
+    cmd = None
+    try:
+        parser = _build_gate_parser()
+        args = vars(parser.parse_args(argv))
+        cmd = args.pop("command")
+        if cmd == "check-role":
+            result = gate.check_role(**args)
+        elif cmd == "check-delivery":
+            result = gate.check_delivery(**args)
+        elif cmd == "check-dispatch":
+            result = gate.check_dispatch(**args)
+        else:
+            args["web_receipt_path"] = args.pop("web_receipt")
+            result = gate.check_review(**args)
+    except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
+        result = {"ok": False, "severity": "S2", "reason": str(exc),
+                  "hint": _gate_error_hint(cmd, str(exc))}
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
+
+
+def lock_main(argv: list[str] | None = None) -> int:
+    try:
+        parser = _LOCK_PARSER
+        args = parser.parse_args(argv)
+        if args.command == "status":
+            result = locks.list_locks()
+        elif args.command == "acquire":
+            result = locks.acquire_lock(args.pool, args.owner, args.task_id, dry_run=args.dry_run)
+            if not result["ok"]:
+                result["hint"] = "运行 lock status 查看持锁人和任务；确认该池空闲后再申请。"
+        else:
+            result = locks.release_lock(args.pool, owner=args.owner, force=args.force, dry_run=args.dry_run, reclaim_stale=args.reclaim_stale)
+            if not result["ok"]:
+                result["hint"] = "运行 lock status 核对持锁人，用正确的 --owner 预演释放。"
+    except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
+        result = {"ok": False, "reason": str(exc),
+                  "hint": "运行 lock <子命令> --help 核对参数和池名；若为文件错误，检查锁目录路径和权限。"}
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
+
+
+def sessions_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="sessions", description="活动主会话与 worker 会话绑定管理")
+    sub = parser.add_subparsers(dest="command", required=True)
+    claim = sub.add_parser("claim", help="声明当前主会话（之后同主会话派单可省略 main_cli/main_session_id）")
+    claim.add_argument("--main-cli", required=True)
+    claim.add_argument("--session-id", required=True)
+    claim.add_argument("--json", action="store_true")
+    status_p = sub.add_parser("status", help="查看当前活动主会话与 worker 绑定")
+    status_p.add_argument("--json", action="store_true")
+    usage_p = sub.add_parser("usage", help="汇总各绑定的 token 消耗与缓存命中（用于冷/热基线对比）")
+    usage_p.add_argument("--json", action="store_true")
+    tasks_p = sub.add_parser("tasks", help="查看任务下的 worker 会话及恢复状态")
+    tasks_p.add_argument("--task-id")
+    tasks_p.add_argument("--search", help="按任务 ID 或简报标题搜索")
+    tasks_p.add_argument("--since", help="最早更新日期（上海时间 YYYY-MM-DD，含当日）")
+    tasks_p.add_argument("--until", help="最晚更新日期（上海时间 YYYY-MM-DD，含当日）")
+    tasks_p.add_argument("--limit", type=int, help="最多返回的会话记录数")
+    tasks_p.add_argument("--prune", action="store_true")
+    tasks_p.add_argument("--ttl-days", type=int)
+    tasks_p.add_argument("--delete-task", dest="delete_task")
+    tasks_p.add_argument("--json", action="store_true")
+    try:
+        args = parser.parse_args(argv)
+        if args.command == "claim":
+            identity = sessions.normalize_main_identity(args.main_cli, args.session_id)
+            active = sessions.set_active_main(identity)
+            result = {"ok": True, "active_main": active}
+        elif args.command == "usage":
+            result = {"ok": True, "usage": sessions.usage_summary()}
+        elif args.command == "tasks":
+            pruned = sessions.prune_task_sessions(args.ttl_days) if args.prune else 0
+            deleted = False
+            if args.delete_task:
+                deleted = sessions.delete_task_session(args.delete_task)
+                if not deleted:
+                    result = {"ok": False, "reason": f"未找到 task 会话: {args.delete_task}"}
+                else:
+                    result = {"ok": True, "deleted": args.delete_task}
+            else:
+                tasks = sessions.search_task_sessions(
+                    task_id=args.task_id, search=args.search, since=args.since,
+                    until=args.until, limit=args.limit,
+                )
+                if args.task_id is not None and not tasks:
+                    result = {"ok": False, "reason": f"未找到 task 会话: {args.task_id}"}
+                elif args.task_id is not None:
+                    result = {"ok": True, "task": tasks[0], "tasks": tasks}
+                else:
+                    result = {"ok": True, "tasks": tasks}
+            if args.prune:
+                result["pruned"] = pruned
+        else:
+            result = {
+                "ok": True,
+                "active_main": sessions.active_main_info(),
+                "bindings": sessions.list_bindings(),
+            }
+    except (ValueError, OSError, TypeError, RuntimeError) as exc:
+        result = {"ok": False, "reason": str(exc), "hint": "运行 sessions status 核对活动主会话与绑定状态。"}
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result["ok"] else 1
+    if not result["ok"]:
+        print(result["reason"])
+        return 1
+    if args.command == "claim":
+        active = result["active_main"]
+        print(f"active main: {active['main_cli']} / {active['main_session_id']}")
+        return 0
+    if args.command == "usage":
+        for row in result["usage"]:
+            print(
+                f"- {row['main_cli']}/{row['main_session_id']} -> {row['worker']}@{row['project_root']} "
+                f"turns={row['turns']} input={row['input_tokens']} cached={row['cached_input_tokens']} "
+                f"output={row['output_tokens']} cache_hit={row['cache_hit_ratio']}"
+            )
+        if not result["usage"]:
+            print("(no usage records)")
+        return 0
+    if args.command == "tasks":
+        if result.get("pruned"):
+            print(f"pruned={result['pruned']}")
+        if result.get("deleted"):
+            print(f"deleted={result['deleted']}")
+            return 0
+        rows = result["tasks"]
+        for row in rows:
+            print(
+                f"- {row.get('task_id')} -> {row.get('member')}/{row.get('protocol')} "
+                f"mode={row.get('mode')} root={row.get('project_root')} "
+                f"session={row.get('session_id')} status={row.get('status')} "
+                f"attempts={row.get('attempt_count', 0)} context={row.get('context_tokens')} "
+                f"file={row.get('session_file')} updated={row.get('updated_at')} "
+                f"title={row.get('task_title') or '-'}"
+            )
+        if not rows:
+            print("(no task sessions)")
+        return 0
+    active = result["active_main"]
+    print(f"active main: {active['main_cli']} / {active['main_session_id']}" if active else "active main: (none)")
+    for record in result["bindings"]:
+        print(
+            f"- {record.get('main_cli')}/{record.get('main_session_id')} -> "
+            f"{record.get('worker')}@{record.get('project_root')} "
+            f"session={record.get('session_id')} turns={record.get('turns')}"
+        )
+    return 0
+
+
+def guide_payload() -> dict[str, Any]:
+    guide = load_guide()
+    team = load_team()
+    registry_path = (guide.get("projects") or {}).get("registry")
+    registry_items: list[dict[str, Any]] = []
+    registry_error: str | None = None
+    if registry_path:
+        try:
+            raw = json.loads((ROOT / Path(registry_path).expanduser()).read_text(encoding="utf-8"))
+            for item in raw.get("projects", []):
+                if isinstance(item, dict):
+                    registry_items.append(
+                        {
+                            "slug": item.get("slug"),
+                            "name": item.get("name"),
+                            "kind": item.get("kind") or "personal",
+                            "path": item.get("path"),
+                            "managed": bool(item.get("managed", False)),
+                        }
+                    )
+        except (OSError, ValueError, TypeError) as exc:
+            registry_error = f"{type(exc).__name__}: {exc}"
+    members = {
+        ident: {
+            "name": cfg.get("name"),
+            "family": cfg.get("family"),
+            "channel": cfg.get("channel"),
+            "aliases": list(cfg.get("aliases", ())),
+            "paused": bool(cfg.get("paused", False)),
+            "paused_reason": cfg.get("paused_reason"),
+        }
+        for ident, cfg in team["members"].items()
+    }
+    return {
+        "ok": True,
+        "guide": guide,
+        "team": {"pm": resolve_active_pm(team), "members": members},
+        "project_registry": {
+            "path": registry_path,
+            "projects": registry_items,
+            "error": registry_error,
+        },
+    }
+
+
+def render_guide(payload: dict[str, Any]) -> str:
+    guide = payload["guide"]
+    team = payload["team"]
+    lines = [f"# {guide.get('title', 'Agent Guide')}", ""]
+    if guide.get("priority"):
+        lines.extend(["## 规则优先级", " > ".join(guide["priority"]), ""])
+    for section in guide["sections"]:
+        lines.append(f"## {section['title']}")
+        for item in section["items"]:
+            lines.append(item if item[:1].isdigit() else f"- {item}")
+        lines.append("")
+    lines.append("## 成员与可用性（实时来自 config/team.json）")
+    lines.append(f"- PM: {team['pm']}")
+    for ident, member in team["members"].items():
+        suffix = ""
+        if member["aliases"]:
+            suffix += f" aliases={','.join(member['aliases'])}"
+        if member["paused"]:
+            suffix += f" [PAUSED: {member.get('paused_reason') or ''}]"
+        lines.append(
+            f"- {ident} | {member['name']} | family={member['family']} | channel={member['channel']}{suffix}"
+        )
+    lines.append("")
+    notes = guide.get("team_notes") or {}
+    if notes.get("dispatch"):
+        lines.extend(["## 派单备忘", *[f"- {item}" for item in notes["dispatch"]], ""])
+    if notes.get("effort_routing"):
+        lines.extend(["## 思考档路由", notes["effort_routing"], ""])
+    if notes.get("orca_bots"):
+        lines.extend(["## Orca Bot 通道备注（独立作用域，不并入 team.json）", *[f"- {item}" for item in notes["orca_bots"]], ""])
+    commands = guide.get("commands") or []
+    if commands:
+        lines.extend(["## 命令速查", *[f"- {item}" for item in commands], ""])
+    projects = guide.get("projects") or {}
+    if projects:
+        lines.append("## 项目索引")
+        for note in projects.get("notes", []):
+            lines.append(f"- {note}")
+        if projects.get("registry"):
+            lines.append(f"- 注册表：`{projects['registry']}`")
+        registry = payload.get("project_registry") or {}
+        if registry.get("error"):
+            lines.append(f"- 项目清单读取失败：{registry['error']}")
+        elif registry.get("projects"):
+            for kind in ("personal", "work"):
+                group = [item for item in registry["projects"] if item.get("kind") == kind]
+                if not group:
+                    continue
+                lines.append(f"### {kind}")
+                for item in group:
+                    lines.append(
+                        f"- `{item.get('slug')}` | {item.get('name')} | `{item.get('path')}`"
+                        + ("" if item.get("managed") else " | 未接入 manage.py")
+                    )
+        for item in projects.get("commands", []):
+            lines.append(f"- `{item}`")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+_COWORK_EPILOG = """常用协作入口（Agent 进仓先跑 --help，子命令参数查 `manage.py <子命令> --help`）：
+  1. 环境体检 : status --json | doctor | check --json
+  2. 派单门禁 : gate check-role --author <A> --reviewer <B> [--pm <PM>]
+               gate check-dispatch ... | gate check-review ... | gate check-delivery ...
+  3. 并发与额度: lock status|acquire|release | quota status|set|clear
+  4. 省额度打包: pack-context --goal "..." --files a.py:1-80 --out /tmp/brief.md
+  5. 提交预检 : git-preflight --json
+  6. Agent 指南: guide [--json]  # 规则、分工、团队可用性与项目索引统一输出
+  7. 会话绑定 : sessions claim --main-cli <cli> --session-id <id> | sessions status [--json]
+  8. 角色任务 : taxonomy [--json]  # 角色职责与工作任务枚举（代码真源）
+  9. 派单用量 : budget [--day YYYY-MM-DD] [--json]  # 当日用量账本与可选预算状态
+ 10. 路由推荐 : route --member <m> --task-kind <k> [--effort <lvl>] [--json]  # 能力表+验收历史推荐与升级阶梯
+ 11. 终端锁   : terminals [--json]  # 查看可见终端锁与窗口登记"""
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="cowork",
+        description="The Co-Work Compendium 多模型协作与 Code-First 门禁 CLI",
+        epilog=_COWORK_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    from . import pm
+    pm.configure(sub.add_parser("pm", help="任务卡、派单进度、成本和返修"))
+    for name, help_text in (
+        ("status", "查看团队成员配置、活跃 PM、状态目录与资源池锁概览"),
+        ("check", "只读语法审计 + 自动切 .venv 运行全量单测（0 skip 硬红绿灯）"),
+        ("doctor", "体检本机必需 CLI、DeepSeek 思考档补丁与 HTTP MCP 健康状态"),
+        ("git-preflight", "提交前安全预检（核心路径变更检查与密钥泄露扫描）"),
+        ("guide", "输出 Agent 协作指南（规则、门禁、团队可用性与项目入口）"),
+        ("taxonomy", "输出角色职责与工作任务枚举（代码真源）"),
+        ("budget", "查看当日派单用量账本与可选预算状态（当前未配置额度）"),
+        ("route", "基于能力表与验收历史推荐思考档与升级阶梯"),
+        ("terminals", "查看派单可见终端与锁状态"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--json", action="store_true")
+        if name == "status":
+            p.add_argument("--main-cli")
+            p.add_argument("--main-session-id")
+        if name == "doctor":
+            p.add_argument("--e2e", action="store_true", help="执行分层 HTTP MCP 并发压测与非阻塞契约校验")
+        if name == "budget":
+            p.add_argument("--day", help="指定账本日期 YYYY-MM-DD（默认今天）")
+        if name == "route":
+            p.add_argument("--member", required=True)
+            p.add_argument("--task-kind", required=True)
+            p.add_argument("--effort", help="显式指定思考档（不触发自适应升降档）")
+        if name == "terminals":
+            p.add_argument("--prune", action="store_true")
+            p.add_argument("--ttl-days", type=int)
+            p.add_argument("--close-window", help="关闭指定 macOS Terminal 窗口 id 并释放其终端锁")
+            p.add_argument("--tty", help="配合 --close-window 指定 tty，先清理该 tty 上的进程")
+    sub.add_parser("gate", add_help=False, help="跨家族角色、派单、审稿与交付四件套硬门禁（子命令见 gate --help）")
+    sub.add_parser("lock", add_help=False, help="浏览器/共享资源池排他锁管理（status/acquire/release）")
+    sub.add_parser("quota", add_help=False, help="成员额度冷却窗口管理（status/set/clear）")
+    sub.add_parser("sessions", add_help=False, help="活动主会话与 worker 会话绑定管理（claim/status）")
+    pack_p = sub.add_parser("pack-context", help="纯本地 0-token 打包精简派单上下文（git diff + 指定文件切片）")
+    pack_p.add_argument("--goal", default="", help="简短任务目标说明")
+    pack_p.add_argument("--files", nargs="*", default=[], help="目标文件或切片（path 或 path:start-end）")
+    pack_p.add_argument("--include-diff", action="store_true", help="附带截断后的 git diff")
+    pack_p.add_argument("--max-chars", type=int, default=12000, help="输出字符硬上限（默认 12000）")
+    pack_p.add_argument("--out", help="写入目标简报文件路径（省略则打印内容）")
+    pack_p.add_argument("--json", action="store_true", help="以 JSON 格式输出元数据")
+
+    args, rest = parser.parse_known_args(argv)
+    if args.command == "gate":
+        return gate_main(rest)
+    if args.command == "lock":
+        return lock_main(rest)
+    if args.command == "quota":
+        return quota_main(rest)
+    if args.command == "sessions":
+        return sessions_main(rest)
+    if rest:
+        parser.error("unrecognized arguments: " + " ".join(rest))
+
+    try:
+        if args.command == "pm":
+            result = pm.run(args)
+        elif args.command == "status":
+            result = status(args.main_cli, args.main_session_id)
+        elif args.command == "doctor":
+            result = doctor(e2e=args.e2e)
+        elif args.command == "git-preflight":
+            result = git_preflight()
+        elif args.command == "guide":
+            payload = guide_payload()
+            if args.json:
+                result = payload
+            else:
+                print(render_guide(payload), end="")
+                return 0
+        elif args.command == "taxonomy":
+            payload = taxonomy_payload()
+            if args.json:
+                result = {"ok": True, **payload}
+            else:
+                for spec in payload["roles"]:
+                    print(f"{spec['role']}: {spec['label']} — {spec['responsibility']}")
+                print()
+                for task in payload["tasks"]:
+                    print(f"{task['kind']} ({task['group']}): {task['label']} — {task['responsibility']}")
+                return 0
+        elif args.command == "budget":
+            result = budget.budget_status(day=args.day)
+            if args.json:
+                pass
+            else:
+                summary = result["summary"]
+                totals = summary["totals"]
+                print(f"day={result['day']} enforce={result['enforce']}")
+                print(
+                    f"totals: calls={totals['calls']} input_tokens={totals['input_tokens']} "
+                    f"cached={totals['cached_input_tokens']} output_tokens={totals['output_tokens']}"
+                )
+                for member, row in sorted(summary["by_member"].items()):
+                    print(
+                        f"- {member}: calls={row['calls']} input={row['input_tokens']} "
+                        f"output={row['output_tokens']} cached={row['cached_input_tokens']}"
+                    )
+                print(f"remaining: {json.dumps(result['remaining'], ensure_ascii=False)}")
+                return 0
+        elif args.command == "route":
+            result = router.recommend_route(
+                load_team(), args.member, args.task_kind, explicit_effort=args.effort,
+            )
+            if not args.json:
+                print(
+                    f"{result['member']} {result['task_kind']} model={result['model']} "
+                    f"effort={result['effort']} next={result['next_effort']} reason={result['reason']}"
+                )
+                print("ladder=" + ",".join(result["ladder"]))
+                return 0
+        elif args.command == "terminals":
+            if args.close_window:
+                terminal_io.close_terminal_window(args.close_window, tty=args.tty)
+                released = []
+                for row in terminal_io.list_terminals():
+                    if str(row.get("macos_window_id") or "") == str(args.close_window) and row.get("status") == "locked":
+                        terminal_io.release_terminal_lock(row["terminal_id"])
+                        released.append(row["terminal_id"])
+                result = {"ok": True, "closed": args.close_window, "released": released}
+                if not args.json:
+                    print(f"closed window {args.close_window}; released={released}")
+                    return 0
+            else:
+                result = {"ok": True, "terminals": terminal_io.list_terminals()}
+            if args.prune:
+                result["pruned"] = terminal_io.prune_terminals(args.ttl_days)
+                result["terminals"] = terminal_io.list_terminals()
+            if not args.json:
+                if args.prune:
+                    print(f"pruned={result['pruned']}")
+                for row in result["terminals"]:
+                    print(
+                        f"{row.get('terminal_id')} status={row.get('status')} "
+                        f"member={row.get('member')} window={row.get('window_name')} "
+                        f"macos_window={row.get('macos_window_id')} tty={row.get('tty')}"
+                    )
+                if not result["terminals"]:
+                    print("(no terminals)")
+                return 0
+        elif args.command == "pack-context":
+            result = pack_context(
+                goal=args.goal,
+                files=args.files,
+                include_diff=args.include_diff,
+                max_chars=args.max_chars,
+                out=args.out,
+            )
+            if not args.json and not args.out:
+                print(result["content"], end="")
+                return 0
+            if args.out:
+                result = {k: v for k, v in result.items() if k != "content"}
+        else:
+            result = check()
+    except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
+        hints = {
+            "pm": "检查任务编号、角色与验收记录",
+            "status": "检查 config/team.json 的格式，以及 state 下配置的数据库和池锁是否可读。",
+            "check": "先运行 status --json 排查配置和状态目录，再检查当前 Python 能否启动 unittest。",
+            "doctor": "先运行 status --json 排查配置，再检查 PATH 和 config/deepseek_patches/。",
+            "git-preflight": "确认当前目录是有效 Git 仓库且 git 命令可执行。",
+            "guide": "检查 config/guide.json 与 config/team.json 的格式和可读性。",
+            "taxonomy": "检查 src/cowork/taxonomy.py 的角色与任务枚举定义。",
+            "budget": "检查 state/usage/ledger.jsonl 与 config/team.json 的 budget 配置。",
+            "route": "核对成员、task_kind 与能力表/账本配置。",
+            "terminals": "检查 state/terminals/terminals.json 与 tmux 会话。",
+            "pack-context": "核对 --files 路径是否在工作区内且为非软链常规文件，--max-chars 须 >= 500。",
+        }
+        result = {"ok": False, "reason": str(exc), "hint": hints[args.command]}
+    print(json.dumps(result, ensure_ascii=False, indent=None if args.json else 2))
+    return 0 if result["ok"] else 1
