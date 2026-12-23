@@ -1,0 +1,725 @@
+"""Local dashboard for the existing HTTP MCP server. No web imports in CLI paths."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import sys
+import threading
+import time
+from collections.abc import Mapping
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from . import budget, cli, config, monitor, pm, provider_quota, quota, router
+
+_AGY_TRANSCRIPT_LOCK = threading.Lock()
+# path_str -> (mtime_ns, size, list[(timestamp_epoch, day_str, uncached_in, cached_in, out_tok)])
+_AGY_TRANSCRIPT_CACHE: dict[str, tuple[int, int, list[tuple[float, str, int, int, int]]]] = {}
+_AGY_SIG_CACHE: tuple[float, tuple[int, int, int]] = (0.0, (0, 0, 0))
+
+
+def _is_test_runner() -> bool:
+    if "pytest" in sys.modules:
+        return True
+    main_mod = sys.modules.get("__main__")
+    return getattr(main_mod, "__package__", None) == "unittest"
+
+
+def _antigravity_brain_dir() -> Path | None:
+    override = os.environ.get("COWORK_ANTIGRAVITY_BRAIN_DIR")
+    if override is not None:
+        cleaned = override.strip()
+        return Path(cleaned) if cleaned else None
+    if _is_test_runner():
+        return None
+    candidate = Path.home() / ".gemini" / "antigravity" / "brain"
+    return candidate if candidate.is_dir() else None
+
+
+def _parse_antigravity_transcript_usage(path: Path) -> list[tuple[float, str, int, int, int]]:
+    rows: list[tuple[float, str, int, int, int]] = []
+    try:
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return rows
+    for line in raw.splitlines():
+        if '"input_tokens"' not in line and '"output_tokens"' not in line:
+            continue
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(item, dict):
+            continue
+        in_tok = item.get("input_tokens")
+        out_tok = item.get("output_tokens")
+        cache_tok = item.get("cache_read_tokens")
+        if not isinstance(in_tok, (int, float)) and not isinstance(out_tok, (int, float)):
+            continue
+        ts_dt = _parse_timeline_timestamp(item.get("created_at"))
+        if ts_dt is None:
+            continue
+        uncached = _timeline_token_int(in_tok)
+        cached = _timeline_token_int(cache_tok)
+        output = _timeline_token_int(out_tok)
+        if uncached == 0 and cached == 0 and output == 0:
+            continue
+        rows.append((ts_dt.timestamp(), ts_dt.strftime("%Y-%m-%d"), uncached, cached, output))
+    return rows
+
+
+def _antigravity_recent_usage_rows(*, now: datetime | None = None) -> list[tuple[float, str, int, int, int]]:
+    """Read-only numeric usage rows from local Antigravity transcripts modified within 26h."""
+    brain_dir = _antigravity_brain_dir()
+    if brain_dir is None or not brain_dir.is_dir():
+        return []
+    local_now = (now if isinstance(now, datetime) else datetime.now()).astimezone()
+    cutoff_ts = (local_now - timedelta(hours=26)).timestamp()
+    rows: list[tuple[float, str, int, int, int]] = []
+    seen_keys: set[str] = set()
+    try:
+        entries = list(brain_dir.iterdir())
+    except OSError:
+        return []
+    for conv in entries:
+        transcript = conv / ".system_generated" / "logs" / "transcript.jsonl"
+        try:
+            st = transcript.stat()
+        except OSError:
+            continue
+        if st.st_mtime < cutoff_ts:
+            continue
+        key = str(transcript)
+        seen_keys.add(key)
+        with _AGY_TRANSCRIPT_LOCK:
+            cached_entry = _AGY_TRANSCRIPT_CACHE.get(key)
+        if cached_entry is not None and cached_entry[0] == st.st_mtime_ns and cached_entry[1] == st.st_size:
+            file_rows = cached_entry[2]
+        else:
+            file_rows = _parse_antigravity_transcript_usage(transcript)
+            with _AGY_TRANSCRIPT_LOCK:
+                _AGY_TRANSCRIPT_CACHE[key] = (st.st_mtime_ns, st.st_size, file_rows)
+        if file_rows:
+            rows.extend(file_rows)
+    if seen_keys:
+        with _AGY_TRANSCRIPT_LOCK:
+            for stale_key in list(_AGY_TRANSCRIPT_CACHE):
+                if stale_key not in seen_keys and len(_AGY_TRANSCRIPT_CACHE) > 256:
+                    _AGY_TRANSCRIPT_CACHE.pop(stale_key, None)
+    return rows
+
+
+def _antigravity_transcript_signature() -> tuple[int, int, int]:
+    global _AGY_SIG_CACHE
+    mono = time.monotonic()
+    if mono - _AGY_SIG_CACHE[0] < 5.0:
+        return _AGY_SIG_CACHE[1]
+    brain_dir = _antigravity_brain_dir()
+    if brain_dir is None or not brain_dir.is_dir():
+        _AGY_SIG_CACHE = (mono, (0, 0, 0))
+        return (0, 0, 0)
+    cutoff_ts = time.time() - 26 * 3600
+    count = 0
+    max_mtime = 0
+    total_size = 0
+    try:
+        for conv in brain_dir.iterdir():
+            transcript = conv / ".system_generated" / "logs" / "transcript.jsonl"
+            try:
+                st = transcript.stat()
+            except OSError:
+                continue
+            if st.st_mtime < cutoff_ts:
+                continue
+            count += 1
+            if st.st_mtime_ns > max_mtime:
+                max_mtime = st.st_mtime_ns
+            total_size += st.st_size
+    except OSError:
+        pass
+    sig = (count, max_mtime, total_size)
+    _AGY_SIG_CACHE = (mono, sig)
+    return sig
+
+
+def _live_tail(lines: int) -> list[str]:
+    if lines <= 0:
+        return []
+    path = monitor._check_path(monitor._monitor_dir() / "live.log")
+    # live.log is append-only. Read backwards so a refresh doesn't scan its history.
+    try:
+        with path.open("rb") as stream:
+            position = stream.seek(0, 2)
+            chunks = []
+            count = 0
+            while position and count <= lines:
+                size = min(8192, position)
+                position -= size
+                stream.seek(position)
+                chunk = stream.read(size)
+                chunks.append(chunk)
+                count += chunk.count(b"\n")
+    except FileNotFoundError:
+        return []
+    return b"".join(reversed(chunks)).decode("utf-8", "replace").splitlines()[-lines:]
+
+
+def _member_today(stats: Mapping, acceptance: Mapping) -> dict:
+    calls = int(stats.get("calls") or 0)
+    input_tokens = int(stats.get("input_tokens") or 0)
+    cached = int(stats.get("cached_input_tokens") or 0)
+    uncached = int(stats.get("uncached_input_tokens") or 0)
+    output = int(stats.get("output_tokens") or 0)
+    passed = int(acceptance.get("passed") or 0)
+    failed = int(acceptance.get("failed") or 0)
+    total = passed + failed
+    return {
+        "calls": calls,
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached,
+        "uncached_input_tokens": uncached,
+        "output_tokens": output,
+        "cache_hit_ratio": round(cached / input_tokens, 4) if input_tokens > 0 else None,
+        "pass_rate": round(passed / total, 4) if total > 0 else None,
+    }
+
+
+def _member_quota(key: str, entry: Mapping, cooldown: object, limits: Mapping,
+                  today: Mapping, low_quota: Mapping | None = None,
+                  official_quota: Mapping | None = None) -> dict:
+    empty_cd = {
+        "cooldown_reset_at": None,
+        "cooldown_recorded_at": None,
+        "cooldown_reason": None,
+    }
+    if bool(entry.get("paused")):
+        return {
+            "state": "paused",
+            "remaining_ratio": 0.0,
+            "cap_dimension": None,
+            "used": None,
+            "cap": None,
+            **empty_cd,
+        }
+    if isinstance(cooldown, dict):
+        return {
+            "state": "cooldown",
+            "remaining_ratio": 0.0,
+            "cap_dimension": "cooldown",
+            "used": None,
+            "cap": None,
+            "cooldown_reset_at": cooldown.get("reset_at"),
+            "cooldown_recorded_at": cooldown.get("recorded_at"),
+            "cooldown_reason": cooldown.get("reason"),
+        }
+    if isinstance(official_quota, Mapping):
+        raw_ratio = official_quota.get("remaining_ratio")
+        if not isinstance(raw_ratio, bool) and isinstance(raw_ratio, (int, float)):
+            ratio = max(0.0, min(1.0, float(raw_ratio)))
+            if ratio <= 0.0:
+                state = "exhausted"
+            elif ratio <= 0.20:
+                state = "low"
+            elif ratio <= 0.45:
+                state = "warn"
+            else:
+                state = "available"
+            return {
+                "state": state,
+                "remaining_ratio": round(ratio, 4),
+                "cap_dimension": "official_window",
+                "used": None,
+                "cap": None,
+                "source": official_quota.get("source") or "official_cli",
+                "window_label": official_quota.get("window_label"),
+                "reset_at": official_quota.get("reset_at"),
+                "balance_amount": official_quota.get("balance_amount"),
+                "balance_currency": official_quota.get("balance_currency"),
+                "balance_cap": official_quota.get("balance_cap"),
+                **empty_cd,
+            }
+    is_low_marked = bool(low_quota) or entry.get("quota_status") == "low"
+    candidates: list[tuple[float, str, int, int]] = []
+    for budget_key, dimension, used_key in (
+        ("member_daily_calls", "calls", "calls"),
+        ("member_daily_input_tokens", "input_tokens", "input_tokens"),
+        ("member_daily_output_tokens", "output_tokens", "output_tokens"),
+    ):
+        table = limits.get(budget_key)
+        if not isinstance(table, Mapping):
+            continue
+        cap = table.get(key)
+        if type(cap) is not int or cap <= 0:
+            continue
+        used = int(today.get(used_key) or 0)
+        ratio = max(0.0, min(1.0, (cap - used) / cap))
+        candidates.append((ratio, dimension, used, cap))
+    if not candidates:
+        if is_low_marked:
+            return {
+                "state": "low",
+                "remaining_ratio": 0.2,
+                "cap_dimension": None,
+                "used": None,
+                "cap": None,
+                **empty_cd,
+            }
+        return {
+            "state": "available",
+            "remaining_ratio": 1.0,
+            "cap_dimension": None,
+            "used": None,
+            "cap": None,
+            **empty_cd,
+        }
+    ratio, dimension, used, cap = min(candidates, key=lambda item: item[0])
+    if ratio <= 0.0:
+        state = "exhausted"
+    elif ratio <= 0.20:
+        state = "low"
+    elif ratio <= 0.45:
+        state = "warn"
+    else:
+        state = "available"
+    if is_low_marked and state in ("available", "warn"):
+        state = "low"
+        ratio = min(ratio, 0.2)
+    return {
+        "state": state,
+        "remaining_ratio": ratio,
+        "cap_dimension": dimension,
+        "used": used,
+        "cap": cap,
+        **empty_cd,
+    }
+
+
+def build_overview_payload(*, day: str | None = None, runs_limit: int = 30, live_lines: int = 40) -> dict:
+    status = cli.status()
+    team = config.load_team()
+    quota_snap = quota.list_cooldowns(prune=False)
+    cooldowns = quota_snap.get("active") if isinstance(quota_snap.get("active"), Mapping) else {}
+    dynamic_low = quota_snap.get("low_quota") if isinstance(quota_snap.get("low_quota"), Mapping) else {}
+    low_map = quota.effective_low_quota(team, dynamic_low=dict(dynamic_low))
+    availability = quota.member_availability(
+        team, cooldowns=dict(cooldowns), dynamic_low=dict(dynamic_low),
+    )
+    snapshot = budget.ledger_snapshot()
+    summary = budget.summarize(day, snapshot=snapshot)
+    by_member = summary.get("by_member") if isinstance(summary.get("by_member"), Mapping) else {}
+    acceptance_by_member = (
+        summary.get("acceptance", {}).get("by_member")
+        if isinstance(summary.get("acceptance"), Mapping) else {}
+    )
+    if not isinstance(acceptance_by_member, Mapping):
+        acceptance_by_member = {}
+    limits = team.get("budget") if isinstance(team.get("budget"), Mapping) else {}
+    official_quotas = provider_quota.get_cached_quotas()
+    target_day = day or budget.today()
+    agy_rows = _antigravity_recent_usage_rows()
+    agy_today_stats: dict[str, int] = {
+        "calls": 0,
+        "input_tokens": 0,
+        "cached_input_tokens": 0,
+        "uncached_input_tokens": 0,
+        "output_tokens": 0,
+    }
+    for _ts, row_day, uncached, cached, output in agy_rows:
+        if row_day == target_day:
+            agy_today_stats["calls"] += 1
+            agy_today_stats["uncached_input_tokens"] += uncached
+            agy_today_stats["cached_input_tokens"] += cached
+            agy_today_stats["input_tokens"] += uncached + cached
+            agy_today_stats["output_tokens"] += output
+    members = []
+    for key, entry in team["members"].items():
+        base_stats = dict(by_member.get(key) or {})
+        if key == "antigravity" and agy_today_stats["calls"] > 0:
+            for field, val in agy_today_stats.items():
+                base_stats[field] = int(base_stats.get(field) or 0) + val
+        member_today = _member_today(
+            base_stats,
+            acceptance_by_member.get(key) or {},
+        )
+        cooldown = cooldowns.get(key)
+        low_info = low_map.get(key)
+        official_info = official_quotas.get(key)
+        members.append({
+            "id": key, "name": entry.get("name") or key, "family": entry.get("family"),
+            "paused": bool(entry.get("paused")), "paused_reason": entry.get("paused_reason"),
+            "cooldown": cooldown,
+            "low_quota": low_info,
+            "availability": availability.get(key),
+            "is_pm": key == status["pm"],
+            "today": member_today,
+            "quota": _member_quota(
+                key, entry, cooldown, limits, member_today,
+                low_quota=low_info, official_quota=official_info,
+            ),
+        })
+    runs = monitor.list_runs(limit=runs_limit)
+    for run in runs:
+        run["tokens"] = budget._normalize_usage(run.get("usage"))
+    token_timeline = _build_token_timeline(snapshot, extra_antigravity_rows=agy_rows)
+    return {
+        "ok": True, "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "active_pm": status["pm"], "members": members, "runs": runs,
+        "board": pm.board(snapshot),
+        "report": router.cost_efficiency_report(day=day, snapshot=snapshot), "budget": summary,
+        "token_timeline": token_timeline,
+        "live_tail": _live_tail(live_lines),
+    }
+
+
+_TIMELINE_TIMESTAMP_FIELDS = ("finished_at", "started_at", "recorded_at", "ts")
+
+
+def _parse_timeline_timestamp(value: object) -> datetime | None:
+    """Parse a ledger timestamp and normalize it into the local timezone."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value)).astimezone()
+        except (OverflowError, OSError, ValueError):
+            return None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    candidate = text
+    if candidate.endswith(("Z", "z")):
+        candidate = candidate[:-1] + "+00:00"
+    parsed: datetime | None = None
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError:
+        for fmt in (
+            "%Y-%m-%dT%H:%M:%S%z",
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%d %H:%M:%S%z",
+            "%Y-%m-%d %H:%M:%S",
+        ):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if parsed is None:
+        return None
+    try:
+        return parsed.astimezone()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _attempt_timestamp(attempt: Mapping) -> datetime | None:
+    for field in _TIMELINE_TIMESTAMP_FIELDS:
+        parsed = _parse_timeline_timestamp(attempt.get(field))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _timeline_canonical_member(raw: object, team: Mapping | None) -> str:
+    member = str(raw).strip() if raw is not None else ""
+    if not member:
+        member = "unknown"
+    if isinstance(team, Mapping):
+        try:
+            return config.resolve_member_id(member, dict(team))
+        except ValueError:
+            pass
+    for suffix in ("_ro", "_rw"):
+        if member.endswith(suffix) and len(member) > len(suffix):
+            return member[: -len(suffix)]
+    return member
+
+
+def _empty_timeline_bucket(hour: datetime) -> dict:
+    return {
+        "hour": hour.strftime("%Y-%m-%dT%H:%M"),
+        "label": hour.strftime("%H:%M"),
+        "tokens": 0,
+        "cached": 0,
+        "uncached": 0,
+        "output": 0,
+        "calls": 0,
+    }
+
+
+def _timeline_token_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if value < 0 or value != value:
+        return 0
+    return int(value)
+
+
+def _build_token_timeline(
+    snapshot: Mapping,
+    *,
+    now: datetime | None = None,
+    extra_antigravity_rows: list[tuple[float, str, int, int, int]] | None = None,
+) -> dict:
+    """Build a read-only 24-hour hourly token timeline from a ledger snapshot."""
+    local_now = (now if isinstance(now, datetime) else datetime.now()).astimezone()
+    current_hour = local_now.replace(minute=0, second=0, microsecond=0)
+    window_start = current_hour - timedelta(hours=23)
+    hours = [window_start + timedelta(hours=offset) for offset in range(24)]
+    index_by_hour = {hour: index for index, hour in enumerate(hours)}
+    buckets = [_empty_timeline_bucket(hour) for hour in hours]
+    member_buckets: dict[str, list[dict]] = {}
+    try:
+        team = config.load_team()
+    except (OSError, ValueError, TypeError):
+        team = None
+    attempts = snapshot.get("attempts") if isinstance(snapshot, Mapping) else None
+    if not isinstance(attempts, list):
+        attempts = []
+    for attempt in attempts:
+        if not isinstance(attempt, Mapping):
+            continue
+        timestamp = _attempt_timestamp(attempt)
+        if timestamp is None:
+            continue
+        hour = timestamp.replace(minute=0, second=0, microsecond=0)
+        bucket_index = index_by_hour.get(hour)
+        if bucket_index is None:
+            continue
+        member = _timeline_canonical_member(
+            attempt.get("member") or attempt.get("worker"), team
+        )
+        input_tokens = _timeline_token_int(attempt.get("input_tokens"))
+        output_tokens = _timeline_token_int(attempt.get("output_tokens"))
+        cached = _timeline_token_int(attempt.get("cached_input_tokens"))
+        uncached = _timeline_token_int(attempt.get("uncached_input_tokens"))
+        tokens = input_tokens + output_tokens
+        rows = member_buckets.get(member)
+        if rows is None:
+            rows = [_empty_timeline_bucket(hour_value) for hour_value in hours]
+            member_buckets[member] = rows
+        for target in (buckets[bucket_index], rows[bucket_index]):
+            target["tokens"] += tokens
+            target["cached"] += cached
+            target["uncached"] += uncached
+            target["output"] += output_tokens
+            target["calls"] += 1
+    agy_timeline_rows = (
+        extra_antigravity_rows
+        if extra_antigravity_rows is not None
+        else _antigravity_recent_usage_rows(now=local_now)
+    )
+    if agy_timeline_rows:
+        agy_rows_hourly = member_buckets.get("antigravity")
+        if agy_rows_hourly is None:
+            agy_rows_hourly = [_empty_timeline_bucket(hour_value) for hour_value in hours]
+            member_buckets["antigravity"] = agy_rows_hourly
+        for ts_epoch, _row_day, uncached, cached, output_tokens in agy_timeline_rows:
+            dt = datetime.fromtimestamp(ts_epoch).astimezone(local_now.tzinfo)
+            hour = dt.replace(minute=0, second=0, microsecond=0)
+            bucket_index = index_by_hour.get(hour)
+            if bucket_index is None:
+                continue
+            tokens = uncached + cached + output_tokens
+            for target in (buckets[bucket_index], agy_rows_hourly[bucket_index]):
+                target["tokens"] += tokens
+                target["cached"] += cached
+                target["uncached"] += uncached
+                target["output"] += output_tokens
+                target["calls"] += 1
+    by_member = {
+        member: {
+            "total_tokens": sum(bucket["tokens"] for bucket in member_hourly),
+            "total_calls": sum(bucket["calls"] for bucket in member_hourly),
+            "buckets": member_hourly,
+        }
+        for member, member_hourly in sorted(member_buckets.items())
+    }
+    return {
+        "bucket_minutes": 60,
+        "window_hours": 24,
+        "total_tokens": sum(bucket["tokens"] for bucket in buckets),
+        "total_calls": sum(bucket["calls"] for bucket in buckets),
+        "buckets": buckets,
+        "by_member": by_member,
+    }
+
+
+def _task_id(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[\w-][\w.-]{0,159}", value):
+        raise ValueError("任务编号无效")
+    return value
+
+
+def build_task_detail_payload(task_id: str) -> dict:
+    _task_id(task_id)
+    snapshot = budget.ledger_snapshot(task_id=task_id)
+    attempts = snapshot["attempts"]
+    acceptances = snapshot["acceptances"]
+    path = pm.ROOT / "tasks" / task_id / "brief.md"
+    brief = thread = None
+    if not any(p.is_symlink() for p in (path.parent.parent, path.parent, path)) and path.is_file():
+        brief = path.read_text(encoding="utf-8")
+        if brief:
+            thread = pm.export_thread(task_id, snapshot)["content"]
+    try:
+        resume = cli.resume_task(task_id, dry_run=True)
+    except (ValueError, OSError):
+        resume = None
+    return {
+        "ok": True, "task_id": task_id, "brief": brief, "attempts": attempts,
+        "acceptances": acceptances, "thread": thread, "resume": resume,
+    }
+
+
+_LOCAL = r"(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?"
+
+
+def validate_local_write_request(headers: Mapping[str, str]) -> None:
+    fields = {}
+    for key, value in headers.items():
+        name = key.lower()
+        if name in ("host", "origin", "sec-fetch-site"):
+            if name in fields:
+                raise PermissionError("请求来源不唯一")
+            fields[name] = value
+    for name, pattern in (("host", _LOCAL), ("origin", r"https?://" + _LOCAL)):
+        if name == "origin" and name not in fields:
+            continue
+        match = re.fullmatch(pattern, fields.get(name, ""), re.ASCII | re.IGNORECASE)
+        if not match or (match[1] and not 1 <= int(match[1]) <= 65535):
+            raise PermissionError("仅接受本机请求")
+    if fields.get("sec-fetch-site", "none") not in ("same-origin", "none"):
+        raise PermissionError("拒绝跨站请求")
+
+
+def _signature() -> tuple:
+    folder = monitor._monitor_dir()
+    result = []
+    for path in (folder / "runs.json", folder / "live.log", budget.ledger_path(), quota._path(None), config.TEAM_FILE):
+        try:
+            stat = path.stat()
+            result.append((stat.st_mtime_ns, stat.st_size))
+        except FileNotFoundError:
+            result.append(None)
+    result.append(budget.today())
+    try:
+        snap = quota.list_cooldowns(prune=False)
+        active = snap.get("active")
+        active_low = snap.get("low_quota")
+    except (OSError, ValueError, TypeError):
+        active = {}
+        active_low = {}
+    cooldown_snapshot = tuple(sorted(
+        (key, value.get("reset_at") if isinstance(value, dict) else None)
+        for key, value in (active.items() if isinstance(active, dict) else ())
+    ))
+    low_snapshot = tuple(sorted(
+        (
+            key,
+            value.get("reason") if isinstance(value, dict) else None,
+            value.get("reset_at") if isinstance(value, dict) else None,
+        )
+        for key, value in (active_low.items() if isinstance(active_low, dict) else ())
+    ))
+    result.append(cooldown_snapshot)
+    result.append(low_snapshot)
+    result.append(provider_quota.cache_signature())
+    result.append(_antigravity_transcript_signature())
+    result.append(datetime.now().astimezone().strftime("%Y-%m-%dT%H"))
+    return tuple(result)
+
+
+async def _events(request):
+    previous = None
+    last_sent = time.monotonic()
+    while not await request.is_disconnected():
+        signature = await asyncio.to_thread(_signature)
+        if previous != signature:
+            previous = signature
+            payload = await asyncio.to_thread(build_overview_payload)
+            last_sent = time.monotonic()
+            yield f"event: overview\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        elif time.monotonic() - last_sent >= 15:
+            last_sent = time.monotonic()
+            yield ": ping\n\n"
+        await asyncio.sleep(1.0)
+
+
+def register_routes(mcp_server) -> None:
+    from starlette.requests import Request
+    from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+
+    provider_quota.ensure_poller_started()
+    no_store = {"Cache-Control": "no-store"}
+
+    @mcp_server.custom_route("/", methods=["GET"])
+    async def home(request: Request):
+        return RedirectResponse(url="/dashboard", status_code=302)
+
+    @mcp_server.custom_route("/dashboard", methods=["GET"])
+    async def dashboard(request: Request):
+        path = Path(__file__).with_suffix(".html")
+        return HTMLResponse(await asyncio.to_thread(path.read_text, encoding="utf-8"), headers={
+            **no_store, "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; "
+                                       "style-src 'unsafe-inline'; connect-src 'self'; img-src data:; "
+                                       "frame-ancestors 'none'; base-uri 'none'",
+        })
+
+    @mcp_server.custom_route("/compendium", methods=["GET"])
+    async def compendium(request: Request):
+        path = config.ROOT / "reports" / "compendium-visualization.html"
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            return HTMLResponse("团队图谱尚未生成", status_code=404)
+        return HTMLResponse(await asyncio.to_thread(path.read_text, encoding="utf-8"), headers=no_store)
+
+    @mcp_server.custom_route("/api/overview", methods=["GET"])
+    async def overview(request: Request):
+        return JSONResponse(await asyncio.to_thread(build_overview_payload), headers=no_store)
+
+    @mcp_server.custom_route("/api/tasks/{task_id:path}", methods=["GET"])
+    async def detail(request: Request):
+        try:
+            data = await asyncio.to_thread(build_task_detail_payload, request.path_params["task_id"])
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "reason": str(exc)}, status_code=400)
+        return JSONResponse(data, headers=no_store)
+
+    @mcp_server.custom_route("/api/stream", methods=["GET"])
+    async def stream(request: Request):
+        return StreamingResponse(_events(request), media_type="text/event-stream",
+                                 headers={**no_store, "X-Accel-Buffering": "no"})
+
+    @mcp_server.custom_route("/api/resume", methods=["POST"])
+    @mcp_server.custom_route("/api/cleanup", methods=["POST"])
+    async def write(request: Request):
+        try:
+            validate_local_write_request(request.headers)
+        except PermissionError as exc:
+            return JSONResponse({"ok": False, "reason": str(exc)}, status_code=403)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("请求必须是 JSON 对象")
+            cleanup = request.url.path.endswith("/cleanup")
+            dry_run = body.get("dry_run", cleanup)
+            if not isinstance(dry_run, bool):
+                raise ValueError("dry_run 必须是布尔值")
+            if cleanup:
+                data = await asyncio.to_thread(cli.cleanup_state, stale_hours=body.get("stale_hours", 2.0),
+                                               dry_run=dry_run)
+            else:
+                member = body.get("member")
+                if member is not None and (not isinstance(member, str) or not member.strip()):
+                    raise ValueError("成员名无效")
+                data = await asyncio.to_thread(cli.resume_task, _task_id(body.get("task_id")),
+                                               member=member, dry_run=dry_run)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return JSONResponse({"ok": False, "reason": str(exc)}, status_code=400)
+        return JSONResponse(data, headers=no_store)

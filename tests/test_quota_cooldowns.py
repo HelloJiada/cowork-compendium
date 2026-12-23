@@ -1,5 +1,4 @@
 import json
-import os
 import tempfile
 import threading
 import time
@@ -51,15 +50,14 @@ class QuotaCooldownTests(unittest.TestCase):
 
     def test_dispatch_and_reviews_are_blocked_before_process(self):
         quota.set_cooldown("claude", "2026-12-10T11:00:00+08:00", path=self.path, now=self.now)
-        with patch.dict(os.environ, COWORK_ACTIVE_PM="codex"), \
-             patch.object(dispatch.quota, "check_available", side_effect=ValueError("冷却拦截")), \
+        with patch.object(dispatch.quota, "check_available", side_effect=ValueError("冷却拦截")), \
              patch.object(dispatch.subprocess, "run") as run:
-            result = dispatch.dispatch_cli("antigravity", "prompt", reviewer="deepseek", task_kind="code")
+            result = dispatch.dispatch_cli("antigravity", "prompt", reviewer="deepseek", task_kind="code", task_profile="development")
             self.assertIn("冷却拦截", result)
             run.assert_not_called()
         with patch.object(dispatch.quota, "check_available", side_effect=ValueError("冷却拦截")), \
              patch.object(dispatch.subprocess, "run") as run:
-            result = dispatch.dispatch_deepseek("task", task_kind="research")
+            result = dispatch.dispatch_deepseek("task", task_kind="research", task_profile="research")
             self.assertIn("冷却拦截", result)
             run.assert_not_called()
         with patch.object(reviews.quota, "check_available", side_effect=ValueError("冷却拦截")), \
@@ -142,6 +140,224 @@ class QuotaCooldownTests(unittest.TestCase):
         quota.os.close(lock_fd)
         worker.join(1)
         self.assertTrue(finished.is_set())
+
+    def test_dynamic_low_quota_expiry_persistence_and_cli_mcp(self):
+        with patch.object(quota, "COOLDOWN_FILE", self.path), patch.object(quota, "_now", side_effect=lambda value: value or self.now):
+            # Setting low quota preserves cooldowns and supports optional reset_at.
+            quota.set_cooldown("claude", "2026-12-10T11:00:00+08:00", reason="cd", path=self.path, now=self.now)
+            low = quota.set_low_quota(
+                "grok_ro", "Free 档剩余不多", reset_at="2026-12-10T10:30:00+08:00",
+                path=self.path, now=self.now,
+            )
+            self.assertEqual(low["member"], "grok")
+            self.assertEqual(low["reset_at"], "2026-12-10T10:30:00+08:00")
+            # Low quota does NOT hard-block check_available.
+            quota.check_available("grok", path=self.path, now=self.now)
+            # Cooldown is preserved alongside low_quota.
+            snap = quota.list_cooldowns(path=self.path, now=self.now, prune=False)
+            self.assertIn("claude", snap["active"])
+            self.assertIn("grok", snap["low_quota"])
+            # Unified availability reflects precedence: cooldown > low_quota > available.
+            team_low = __import__("copy").deepcopy(__import__("cowork.config", fromlist=["load_team"]).load_team())
+            team_low["members"]["codex"]["quota_status"] = "low"
+            team_low["members"]["codex"]["quota_note"] = "低额度示例"
+            avail = quota.member_availability(path=self.path, now=self.now, team=team_low)
+            self.assertEqual(avail["claude"]["state"], "cooldown")
+            self.assertFalse(avail["claude"]["available"])
+            self.assertEqual(avail["claude"]["available_at"], "2026-12-10T11:00:00+08:00")
+            self.assertEqual(avail["grok"]["state"], "low_quota")
+            self.assertTrue(avail["grok"]["available"])
+            self.assertEqual(avail["grok"]["available_at"], "2026-12-10T10:30:00+08:00")
+            self.assertEqual(avail["grok"]["source"], "dynamic")
+            self.assertEqual(avail["codex"]["state"], "low_quota")
+            self.assertEqual(avail["codex"]["source"], "config")
+            self.assertEqual(avail["xiaolongbao"]["state"], "available")
+
+            # After reset_at, dynamic low_quota expires automatically.
+            later = datetime.fromisoformat("2026-12-10T10:31:00+08:00")
+            pruned = quota.list_low_quota(path=self.path, now=later, prune=True)
+            self.assertEqual(pruned["expired_pruned"], ["grok"])
+            self.assertEqual(pruned["active"], {})
+            self.assertEqual(quota.member_availability(path=self.path, now=later)["grok"]["state"], "available")
+
+            # CLI & MCP low / clear-low commands + status/guide integration.
+            out = __import__("io").StringIO()
+            with patch("sys.stdout", out):
+                self.assertEqual(cli.main([
+                    "quota", "low", "--member", "xiaohanbao", "--reason", "试用临期",
+                    "--reset-at", "2026-12-10T12:00:00+08:00",
+                ]), 0)
+            self.assertIn('"member": "xiaohanbao"', out.getvalue())
+            st = cli.status()
+            self.assertIn("xiaohanbao", st["low_quota_members"])
+            self.assertEqual(st["members"]["xiaohanbao"]["state"], "low_quota")
+            guide_text = cli.render_guide(cli.guide_payload())
+            self.assertIn("[LOW QUOTA:", guide_text)
+            self.assertIn("[COOLDOWN:", guide_text)
+            with patch("sys.stdout", out):
+                self.assertEqual(cli.main(["quota", "clear-low", "--member", "xiaohanbao"]), 0)
+            self.assertTrue(mcp_server.quota("low", member="grok", reason="mcp low")["ok"])
+            self.assertIn("grok", mcp_server.quota("status")["low_quota"])
+            self.assertTrue(mcp_server.quota("clear_low", member="grok")["removed"])
+            self.assertNotIn("grok", mcp_server.quota("status")["low_quota"])
+
+    def test_symlink_lock_raises_value_error_and_legacy_write_preserves_low_quota(self):
+        # 1. Symlink .lock file is converted to ValueError (not raw OSError ELOOP) for both read & write.
+        decoy = Path(self.temp.name) / "decoy.lock"
+        decoy.write_text("decoy", encoding="utf-8")
+        lock_file = Path(str(self.path) + ".lock")
+        lock_file.symlink_to(decoy)
+        with self.assertRaisesRegex(ValueError, "软链接额度锁文件"):
+            quota.list_cooldowns(path=self.path, now=self.now, prune=False)
+        with self.assertRaisesRegex(ValueError, "软链接额度锁文件"):
+            quota.set_cooldown("codex", "2026-12-10T11:00:00+08:00", path=self.path, now=self.now)
+        lock_file.unlink()
+
+        # 2. Legacy _write preserves existing low_quota entries.
+        quota.set_low_quota("grok", "keep-me", path=self.path, now=self.now)
+        quota._write(self.path, {"claude": {"reset_at": "2026-12-10T11:00:00+08:00", "reason": "cd", "recorded_at": self.now.isoformat()}})
+        snap = quota.list_cooldowns(path=self.path, now=self.now, prune=False)
+        self.assertIn("claude", snap["active"])
+        self.assertIn("grok", snap["low_quota"])
+
+    def test_gate_check_skip_member_only_allows_paused_or_cooldown(self):
+        from cowork import config, gate as gate_mod
+        team = config.load_team()
+        # Available and low_quota members CANNOT be skipped (fix_on_error policy).
+        for ident in ("xiaohanbao", "codex", "deepseek"):
+            with self.subTest(member=ident), self.assertRaisesRegex(ValueError, "禁止跳过调度"):
+                gate_mod.check_skip_member(ident, team=team, quota_path=self.path, now=self.now)
+        # Cooldown member CAN be skipped.
+        quota.set_cooldown("xiaohanbao", "2026-12-10T11:00:00+08:00", reason="exhausted", path=self.path, now=self.now, team=team)
+        res_cd = gate_mod.check_skip_member("xiaohanbao", team=team, quota_path=self.path, now=self.now)
+        self.assertTrue(res_cd["ok"])
+        self.assertEqual(res_cd["state"], "cooldown")
+        # Paused member CAN be skipped.
+        paused_team = __import__("copy").deepcopy(team)
+        paused_team["members"]["claude"]["paused"] = True
+        paused_team["members"]["claude"]["paused_reason"] = "停用"
+        res_paused = gate_mod.check_skip_member("claude", team=paused_team, quota_path=self.path, now=self.now)
+        self.assertTrue(res_paused["ok"])
+        self.assertEqual(res_paused["state"], "paused")
+        # CLI `gate check-skip` integration.
+        with patch.object(quota, "COOLDOWN_FILE", self.path), patch.object(quota, "_now", side_effect=lambda value: value or self.now):
+            out = __import__("io").StringIO()
+            with patch("sys.stdout", out):
+                self.assertEqual(cli.gate_main(["check-skip", "--member", "xiaohanbao"]), 0)
+            self.assertIn('"state": "cooldown"', out.getvalue())
+            out_err = __import__("io").StringIO()
+            with patch("sys.stdout", out_err):
+                self.assertEqual(cli.gate_main(["check-skip", "--member", "codex"]), 1)
+            self.assertIn("禁止跳过调度", out_err.getvalue())
+
+    def test_status_exposes_live_routing_and_review_candidates(self):
+        from cowork import config
+        team_low = __import__("copy").deepcopy(config.load_team())
+        for mid in ("codex", "deepseek"):
+            team_low["members"][mid]["quota_status"] = "low"
+            team_low["members"][mid]["quota_note"] = "测试低额度"
+        with patch.object(config, "load_team", return_value=team_low), \
+             patch.object(cli, "load_team", return_value=team_low), \
+             patch.object(quota, "load_team", return_value=team_low), \
+             patch.object(quota, "COOLDOWN_FILE", self.path), \
+             patch.object(quota, "_now", side_effect=lambda value: value or self.now):
+            quota.set_cooldown("grok", "2026-12-10T11:00:00+08:00", reason="rate limit", path=self.path, now=self.now)
+            st = cli.status()
+            self.assertIn("live_routing", st)
+            self.assertIn("live_review_candidates", st)
+            so = st["live_routing"]["second_opinion"]
+            self.assertIn("xiaohanbao", so["available"])
+            self.assertIn("doubao_ro", so["available"])
+            self.assertIn("grok_ro", so["unavailable"])
+            self.assertNotIn("grok_ro", so["available"])
+            self.assertIn("deepseek_ro", so["low_quota"])
+            self.assertIn("codex_ro", so["low_quota"])
+            self.assertEqual(st["live_routing"]["deterministic"]["available"], ["local_script"])
+            rev_ids = [item["id"] for item in st["live_review_candidates"]]
+            self.assertIn("xiaohanbao", rev_ids)
+            self.assertIn("doubao", rev_ids)
+            self.assertNotIn("grok", rev_ids)
+
+    def test_fallback_candidates_and_dispatch_cooldown_hint(self):
+        with patch.object(quota, "COOLDOWN_FILE", self.path), patch.object(quota, "_now", side_effect=lambda value: value or self.now):
+            quota.set_cooldown("grok", "2026-12-10T11:00:00+08:00", reason="usage limit", path=self.path, now=self.now)
+            cands = quota.fallback_candidates(
+                "grok_ro",
+                task_kind="second_opinion",
+                exclude_families=("gemini",),
+                path=self.path,
+                now=self.now,
+            )
+            channels = [c["channel"] for c in cands]
+            self.assertEqual(channels[:2], ["xiaohanbao", "doubao_ro"])
+            self.assertNotIn("grok_ro", channels)
+            self.assertTrue(all(c["family"] not in ("gemini", "grok") for c in cands))
+            hint = quota.format_fallback_hint(
+                "grok_ro",
+                task_kind="second_opinion",
+                exclude_families=("gemini",),
+                path=self.path,
+                now=self.now,
+            )
+            self.assertIn("[fallback-candidates]", hint)
+            self.assertIn("xiaohanbao", hint)
+            self.assertIn("doubao_ro", hint)
+            self.assertIn("低额度备选", hint)
+
+            with patch.object(dispatch.subprocess, "run") as run:
+                blocked = dispatch.dispatch_cli(
+                    "grok_ro", "check plan",
+                    reviewer="antigravity",
+                    task_kind="second_opinion",
+                    task_profile="decision",
+                )
+                run.assert_not_called()
+            self.assertIn("额度冷却中", blocked)
+            self.assertIn("[fallback-candidates]", blocked)
+            self.assertIn("doubao_ro", blocked)
+
+            quota.clear_cooldown("grok", path=self.path)
+            with patch.dict("os.environ", {"COWORK_QUOTA_FILE": str(self.path)}):
+                err_msg = dispatch._maybe_auto_cooldown(
+                    "grok_ro",
+                    "[ERROR] grok_ro exit=1",
+                    team=None,
+                    raw_texts=("Error: You've hit your usage limit",),
+                    task_kind="second_opinion",
+                    reviewer="antigravity",
+                )
+            self.assertIn("[auto-cooldown:", err_msg)
+            self.assertIn("[fallback-candidates]", err_msg)
+            self.assertIn("xiaohanbao", err_msg)
+            self.assertIn("doubao_ro", err_msg)
+
+    def test_deepseek_peak_hours_avoid_window(self):
+        # Mon–Fri 09:00-12:00 & 14:00-18:00 Asia/Shanghai -> avoid_recommended=True (soft deprioritize, not blocked)
+        morning_peak = datetime.fromisoformat("2026-12-23T10:30:00+08:00")  # Wed
+        afternoon_peak = datetime.fromisoformat("2026-12-23T15:45:00+08:00")  # Wed
+        lunch_break = datetime.fromisoformat("2026-12-23T12:30:00+08:00")  # Wed
+        evening_off = datetime.fromisoformat("2026-12-23T18:15:00+08:00")  # Wed
+        weekend_morning = datetime.fromisoformat("2026-12-26T10:30:00+08:00")  # Sat
+
+        for ts, expected_window in ((morning_peak, "09:00-12:00"), (afternoon_peak, "14:00-18:00")):
+            avail = quota.member_availability(path=self.path, now=ts)
+            deepseek = avail["deepseek"]
+            self.assertTrue(deepseek["available"])  # soft avoid, not hard-blocked
+            self.assertTrue(deepseek["avoid_recommended"])
+            self.assertEqual(deepseek["avoid_window"]["window"], expected_window)
+            self.assertEqual(deepseek["state"], "low_quota")
+            # Deprioritized behind normal and non-avoid low_quota members in review_candidates / fallback
+            rev_ids = [item["id"] for item in quota.live_review_candidates(availability=avail)]
+            self.assertEqual(rev_ids[-1], "deepseek")
+            cands = quota.fallback_candidates("xiaolongbao", task_kind="doc_review", availability=avail)
+            self.assertEqual(cands[-1]["member"], "deepseek")
+
+        for ts in (lunch_break, evening_off, weekend_morning):
+            avail = quota.member_availability(path=self.path, now=ts)
+            deepseek = avail["deepseek"]
+            self.assertFalse(deepseek["avoid_recommended"])
+            self.assertIsNone(deepseek["avoid_window"])
+            self.assertIsNotNone(deepseek["avoid_windows_schedule"])
 
 
 if __name__ == "__main__":

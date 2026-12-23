@@ -68,7 +68,6 @@ pre{margin-top:16px;white-space:pre-wrap;max-height:55vh;overflow:auto;font-size
 .model-rules p+p{margin-top:12px}
 @media(max-width:1020px){.cards{grid-template-columns:repeat(3,minmax(0,1fr))}article,.split{grid-template-columns:minmax(0,1fr);gap:24px}li+li::before{margin:0 10px}}
 @media(max-width:740px){main{width:calc(100% - 32px);margin:30px auto}header{padding-bottom:24px}h2{margin:24px 0 14px}.cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.card{padding:14px;min-height:184px}.card strong{font-size:24px}.top img{max-width:calc(100% - 27px)}.cool{font-size:12px;padding:0 5px}.folds{margin-top:24px;gap:12px}summary{padding:0 16px;line-height:62px}.inside{padding:0 16px 20px}#shared{padding:16px}[role=tablist]{gap:20px}dl{grid-template-columns:1fr;gap:2px}dd+dt{margin-top:10px}ol{flex-direction:column;text-align:center;margin:0}li+li::before{content:'↓';display:block}}
-@media(max-width:740px){[role=tablist]{flex-wrap:wrap;gap:0 20px}}
 </style>
 </head>
 <body>
@@ -114,7 +113,7 @@ document.querySelectorAll('[role=tablist]').forEach(list => {
   });
 });
 </script>
-<script src="$mermaid_src"></script>
+<script src="../tools/vendor/mermaid.min.js"></script>
 <script>
 const flows = document.getElementById('flow-0').closest('details');
 if (window.mermaid) mermaid.initialize({startOnLoad:false, securityLevel:'strict', theme:'base',

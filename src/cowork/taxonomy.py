@@ -123,32 +123,32 @@ TASK_SPECS: dict[TaskKind, TaskSpec] = {
     TaskKind.RESEARCH: TaskSpec(
         TaskKind.RESEARCH, TaskGroup.TEXT, "调研",
         "资料检索、事实核验与信息汇总；只读产出结论与来源。",
-        TaskContract(("结论", "来源链接/证据"), "来源可复核且与结论对应", True, True),
+        TaskContract(("结论", "来源链接/证据"), "来源可复核且与结论对应", True, False),
     ),
     TaskKind.PLANNING: TaskSpec(
         TaskKind.PLANNING, TaskGroup.TEXT, "规划",
         "拆单、方案设计与技术取舍；输出可执行计划或裁决建议。",
-        TaskContract(("方案/拆单", "风险与取舍"), "方案包含边界、验收标准与禁止项", True, True),
+        TaskContract(("方案/拆单", "风险与取舍"), "方案包含边界、验收标准与禁止项", True, False),
     ),
     TaskKind.WRITING: TaskSpec(
         TaskKind.WRITING, TaskGroup.TEXT, "写作",
         "通用写作、文案与资料整理（短篇/文档）；默认轻量思考档。",
-        TaskContract(("成稿/文案", "字数与格式"), "满足任务卡格式与字数约束", True, True),
+        TaskContract(("成稿/文案", "字数与格式"), "满足任务卡格式与字数约束", True, False),
     ),
     TaskKind.NOVEL_WRITING: TaskSpec(
         TaskKind.NOVEL_WRITING, TaskGroup.TEXT, "小说创作",
         "小说/长篇叙事创作（连贯性、人物与章节节奏）；默认比通用写作高一档思考深度。",
-        TaskContract(("章节成稿", "字数/连续性/风格"), "满足章节字数、设定连续性与风格约束", True, True),
+        TaskContract(("章节成稿", "字数/连续性/风格"), "满足章节字数、设定连续性与风格约束", True, False),
     ),
     TaskKind.DOC_REVIEW: TaskSpec(
         TaskKind.DOC_REVIEW, TaskGroup.TEXT, "文档复核",
         "对文档、方案或任务产物做独立复核与校对；只读。",
-        TaskContract(("缺陷清单/裁决建议", "复现证据"), "每条缺陷附位置、问题与复现证据", True, True),
+        TaskContract(("缺陷清单/裁决建议", "复现证据"), "每条缺陷附位置、问题与复现证据", True, False),
     ),
     TaskKind.SECOND_OPINION: TaskSpec(
         TaskKind.SECOND_OPINION, TaskGroup.TEXT, "独立复核",
         "对关键结论给出第二意见；只读、跨家族。",
-        TaskContract(("独立复核结论", "依据"), "结论与依据可追溯且跨家族只读", True, True),
+        TaskContract(("独立复核结论", "依据"), "结论与依据可追溯且跨家族只读", True, False),
     ),
     TaskKind.IMAGE: TaskSpec(
         TaskKind.IMAGE, TaskGroup.WEB_FIRST, "图片",
@@ -209,9 +209,12 @@ class ModelCapability:
 
 
 _GPT_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-_GPT_SOURCE = "config/team.json effort_levels + model context spec (base 262144 / [1M] 1000000)"
-_GEMINI_SOURCE = "provider model spec / reasoning effort levels (256000/16384)"
-_AGY_SOURCE = "antigravity fixed-effort model mapping (512000/16384)"
+_GPT_SOURCE = "config/team.json effort_levels + DeepSeek contextTimeline (base 262144 / [1M] 1000000)"
+_GEMINI_SOURCE = "pi-gemini-app openai-contract.mjs MODEL_SPECS / REASONING_EFFORT_LEVELS"
+_AGY_SOURCE = "antigravity effort-suffixed model names + pi-gemini-app Gemini 4 spec (256000/16384)"
+_QUICK_TEXT_KINDS = frozenset(
+    {"research", "planning", "writing", "novel_writing", "doc_review", "second_opinion"}
+)
 
 
 def _gpt(model_id: str, label: str, context_window: int) -> ModelCapability:
@@ -248,13 +251,13 @@ MODEL_CAPABILITIES: dict[str, ModelCapability] = {
     "gpt-5[1M]": _gpt("gpt-5[1M]", "GPT-5 1M（日常长文）", 1000000),
     "gpt-5-pro": _gpt("gpt-5-pro", "GPT-5 Pro（复杂）", 262144),
     "gpt-5-pro[1M]": _gpt("gpt-5-pro[1M]", "GPT-5 Pro 1M（复杂长文）", 1000000),
-    "gemini-2.5-flash-lite": _antigravity("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite（低）", "low"),
-    "gemini-2.5-flash": _antigravity("gemini-2.5-flash", "Gemini 2.5 Flash（中）", "medium"),
-    "gemini-2.5-pro": _antigravity("gemini-2.5-pro", "Gemini 2.5 Pro（中）", "medium"),
+    "gemini-2.5-flash-low": _antigravity("gemini-2.5-flash-low", "Gemini 2.5 Flash（低）", "low"),
+    "gemini-2.5-flash-medium": _antigravity("gemini-2.5-flash-medium", "Gemini 2.5 Flash（中）", "medium"),
+    "gemini-2.5-pro-medium": _antigravity("gemini-2.5-pro-medium", "Gemini 2.5 Pro（中）", "medium"),
     "gemini-2.5-pro-high": _antigravity("gemini-2.5-pro-high", "Gemini 2.5 Pro（高）", "high"),
     "gemini-pro": ModelCapability(
         model_id="gemini-pro",
-        label="Gemini Pro",
+        label="Gemini 2.5 Pro",
         reasoning=True,
         supported_effort_levels=("minimal", "low", "medium"),
         context_window=256000,
@@ -264,7 +267,7 @@ MODEL_CAPABILITIES: dict[str, ModelCapability] = {
     ),
     "gemini-flash": ModelCapability(
         model_id="gemini-flash",
-        label="Gemini Flash",
+        label="Gemini Auto",
         reasoning=False,
         supported_effort_levels=(),
         context_window=128000,
@@ -281,6 +284,116 @@ MODEL_CAPABILITIES: dict[str, ModelCapability] = {
         max_output_tokens=None,
         supported_task_kinds=LLM_TASK_KINDS,
         source="config/deepseek_patches/{off,low,high}.yml + DeepSeek contextTimeline (deepseek-reasoner 1000000)",
+    ),
+    "quick-fast": ModelCapability(
+        model_id="quick-fast",
+        label="AWS Quick Fast（轻量）",
+        reasoning=False,
+        supported_effort_levels=(),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=_QUICK_TEXT_KINDS,
+        source="tools/ego_aws_quick.py (--mode fast，无思考档位)",
+    ),
+    "quick-balanced": ModelCapability(
+        model_id="quick-balanced",
+        label="AWS Quick Balanced（均衡）",
+        reasoning=True,
+        supported_effort_levels=("off", "low", "medium", "high"),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=_QUICK_TEXT_KINDS,
+        source="tools/ego_aws_quick.py (--mode balanced + --thinking off/low/medium/high)",
+    ),
+    "quick-smart": ModelCapability(
+        model_id="quick-smart",
+        label="AWS Quick Smart（深度）",
+        reasoning=True,
+        supported_effort_levels=("off", "low", "medium", "high"),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=_QUICK_TEXT_KINDS,
+        source="tools/ego_aws_quick.py (--mode smart + --thinking off/low/medium/high)",
+    ),
+    "grok-3": ModelCapability(
+        model_id="grok-3",
+        label="Grok 3",
+        reasoning=True,
+        supported_effort_levels=("medium",),
+        context_window=256000,
+        max_output_tokens=None,
+        supported_task_kinds=LLM_TASK_KINDS,
+        source="~/.grok/agent-host/models_cache.json (grok-3, 256k, fixed medium)",
+    ),
+    "Auto": ModelCapability(
+        model_id="Auto",
+        label="Doubao Auto",
+        reasoning=True,
+        supported_effort_levels=("low", "medium", "high"),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=LLM_TASK_KINDS,
+        source="doubao model list (v2.38.4, Auto id=9, low/medium/high)",
+    ),
+    "doubao-1.5-pro": ModelCapability(
+        model_id="doubao-1.5-pro",
+        label="豆包 2.2 Turbo",
+        reasoning=True,
+        supported_effort_levels=("low", "medium", "high"),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=LLM_TASK_KINDS,
+        source="doubao model list (v2.38.4, doubao-1.5-pro, low/medium/high)",
+    ),
+    "qwen-max": ModelCapability(
+        model_id="qwen-max",
+        label="Qwen 4 Max (Doubao)",
+        reasoning=True,
+        supported_effort_levels=("low", "high", "xhigh"),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=LLM_TASK_KINDS,
+        source="doubao model list (v2.38.4, qwen-max, low/high/xhigh)",
+    ),
+    "glm-4-plus": ModelCapability(
+        model_id="glm-4-plus",
+        label="GLM 5.4 (Doubao)",
+        reasoning=True,
+        supported_effort_levels=("low", "high", "max"),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=LLM_TASK_KINDS,
+        source="doubao model list (v2.38.4, glm-4-plus, low/high/max)",
+    ),
+    "kimi-k2": ModelCapability(
+        model_id="kimi-k2",
+        label="Kimi K2 (Doubao)",
+        reasoning=True,
+        supported_effort_levels=("low", "medium", "high", "xhigh", "max"),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=LLM_TASK_KINDS,
+        source="doubao model list (v2.38.4, kimi-k2, low..max)",
+    ),
+    "deepseek-v3": ModelCapability(
+        model_id="deepseek-v3",
+        label="DeepSeek V3 (Doubao)",
+        reasoning=True,
+        supported_effort_levels=("low", "medium", "high", "xhigh", "max"),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=LLM_TASK_KINDS,
+        source="doubao model list (v2.38.4, deepseek-v3, low..max)",
+    ),
+    "hunyuan-turbo-free": ModelCapability(
+        model_id="hunyuan-turbo-free",
+        label="CodeBuddy Hunyuan Turbo Free",
+        reasoning=True,
+        supported_effort_levels=("high",),
+        context_window=200000,
+        max_output_tokens=None,
+        supported_task_kinds=LLM_TASK_KINDS,
+        source="codebuddy /model (v2.191.5, hunyuan-turbo-free 0.00x, high)",
     ),
 }
 

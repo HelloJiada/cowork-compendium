@@ -17,7 +17,6 @@ TEAM_FILE = CONFIG_DIR / "team.json"
 GUIDE_FILE = CONFIG_DIR / "guide.json"
 DEEPSEEK_PATCH_DIR = CONFIG_DIR / "deepseek_patches"
 STATE_DIR = ROOT / "state"
-POOL_LOCKS_DIR = STATE_DIR / "pool-locks"
 RUNS_DIR = ROOT / "runs"
 
 _TEAM_CACHE: dict[str, dict[tuple[int, int, int, int], dict[str, Any]]] = {}
@@ -173,22 +172,6 @@ def _validate_model_capabilities(ident: str, cli: dict[str, Any]) -> None:
             )
 
 
-def _validate_cache_config(cache: Any) -> None:
-    if cache is None:
-        return
-    if not isinstance(cache, dict):
-        raise ValueError("cache must be an object")
-    unknown = set(cache) - {"enabled", "ttl_days"}
-    if unknown:
-        raise ValueError(f"cache: unknown keys {sorted(unknown)}")
-    if "enabled" in cache and not isinstance(cache["enabled"], bool):
-        raise ValueError("cache.enabled must be a boolean")
-    if "ttl_days" in cache:
-        value = cache["ttl_days"]
-        if type(value) is not int or value <= 0:
-            raise ValueError("cache.ttl_days must be a positive integer")
-
-
 def load_team(path: Path | str | None = None) -> dict[str, Any]:
     target = (Path(path) if path is not None else TEAM_FILE).resolve()
     stat = target.stat()
@@ -222,6 +205,43 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
                 raise ValueError(f"members.{ident}.paused_reason must be a nonempty string")
             if member.get("paused") is not True:
                 raise ValueError(f"members.{ident}.paused_reason requires paused=true")
+        if "quota_status" in member:
+            q_status = member["quota_status"]
+            if not isinstance(q_status, str) or q_status not in ("normal", "low"):
+                raise ValueError(f"members.{ident}.quota_status must be 'normal' or 'low'")
+        if "quota_note" in member:
+            q_note = member["quota_note"]
+            if not isinstance(q_note, str) or not q_note.strip():
+                raise ValueError(f"members.{ident}.quota_note must be a nonempty string")
+            if member.get("quota_status") != "low":
+                raise ValueError(f"members.{ident}.quota_note requires quota_status='low'")
+        if "avoid_windows" in member:
+            aw = member["avoid_windows"]
+            if not isinstance(aw, dict):
+                raise ValueError(f"members.{ident}.avoid_windows must be an object")
+            tz_name = aw.get("timezone")
+            if not isinstance(tz_name, str) or not tz_name.strip():
+                raise ValueError(f"members.{ident}.avoid_windows.timezone must be a nonempty string")
+            weekdays = aw.get("weekdays")
+            if (
+                not isinstance(weekdays, list)
+                or not weekdays
+                or any(type(d) is not int or d < 1 or d > 7 for d in weekdays)
+            ):
+                raise ValueError(f"members.{ident}.avoid_windows.weekdays must be ints in 1..7")
+            ranges = aw.get("ranges")
+            if not isinstance(ranges, list) or not ranges or not _strings(ranges):
+                raise ValueError(f"members.{ident}.avoid_windows.ranges must be nonempty HH:MM-HH:MM strings")
+            for item in ranges:
+                parts = item.split("-")
+                if len(parts) != 2 or any(len(p) != 5 or p[2] != ":" or not (p[:2].isdigit() and p[3:].isdigit()) for p in parts):
+                    raise ValueError(f"members.{ident}.avoid_windows.ranges invalid item: {item!r}")
+                s_h, s_m = int(parts[0][:2]), int(parts[0][3:])
+                e_h, e_m = int(parts[1][:2]), int(parts[1][3:])
+                if not (0 <= s_h <= 23 and 0 <= s_m <= 59 and 0 <= e_h <= 24 and 0 <= e_m <= 59 and (e_h < 24 or e_m == 0) and (s_h * 60 + s_m) < (e_h * 60 + e_m)):
+                    raise ValueError(f"members.{ident}.avoid_windows.ranges invalid bounds: {item!r}")
+            if "note" in aw and (not isinstance(aw["note"], str) or not aw["note"].strip()):
+                raise ValueError(f"members.{ident}.avoid_windows.note must be a nonempty string")
         for field in ("aliases", "reviewer_families"):
             if field in member and (not member[field] or not _strings(member[field])):
                 raise ValueError(f"members.{ident}.{field} must be a nonempty string list")
@@ -273,7 +293,16 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
                 if key == "local":
                     valid = model is None and depth is None
                 else:
-                    valid = model in models and (depth is None if model == "gemini-flash" else depth in worker)
+                    cap = None
+                    if isinstance(model, str):
+                        try:
+                            cap = get_model_capability(model)
+                        except ValueError:
+                            cap = None
+                    non_reasoning = cap is not None and not cap.reasoning
+                    valid = model in models and (depth is None if non_reasoning else depth in worker)
+                    if valid and ident == "antigravity":
+                        valid = model.endswith("-" + depth)
                 if not valid:
                     raise ValueError(f"invalid {ident}.cli.task_profiles.{key}")
         if ident == "claude" and isinstance(cli, dict) and "task_profiles" in cli:
@@ -301,17 +330,22 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
             binding = cli["session_binding"]
             if (
                 not isinstance(binding, dict)
-                or binding.get("protocol") not in ("codex", "claude", "pi", "agy")
+                or binding.get("protocol") not in (
+                    "codex", "claude", "pi", "agy", "quick", "grok",
+                    "doubao", "codebuddy",
+                )
                 or set(binding) - {"protocol"}
             ):
                 raise ValueError(
-                    f"members.{ident}.cli.session_binding must contain protocol codex, claude, pi or agy"
+                    f"members.{ident}.cli.session_binding must contain protocol codex, claude, pi, agy, quick, grok, doubao or codebuddy"
                 )
         if isinstance(cli, dict):
             _validate_model_capabilities(ident, cli)
+        web_cfg = member.get("web")
+        if web_cfg is not None:
+            _validate_web_config(ident, web_cfg, known_kinds)
     from . import budget as _budget
     _budget.validate_budget_config(data.get("budget"), members)
-    _validate_cache_config(data.get("cache"))
     if data.get("pm") not in members:
         raise ValueError("configured PM must be a member")
     policies = data.get("policies")
@@ -323,6 +357,17 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
         raise ValueError("required team policies must be enabled")
     if "block_pm_self_cli_dispatch" in policies and not isinstance(policies["block_pm_self_cli_dispatch"], bool):
         raise ValueError("policies.block_pm_self_cli_dispatch must be a boolean")
+    if "fix_on_error" in policies and not isinstance(policies["fix_on_error"], bool):
+        raise ValueError("policies.fix_on_error must be a boolean")
+    if "skip_member_only_when" in policies:
+        allowed_skip = policies["skip_member_only_when"]
+        if (
+            not isinstance(allowed_skip, list)
+            or not allowed_skip
+            or not _strings(allowed_skip)
+            or any(state not in ("paused", "cooldown") for state in allowed_skip)
+        ):
+            raise ValueError("policies.skip_member_only_when must be a nonempty subset of ['paused', 'cooldown']")
     routing = data.get("pm_by_main_cli", {})
     if not isinstance(routing, dict) or any(
         not key.strip() or not isinstance(pm, str) or pm not in members for key, pm in routing.items()
@@ -330,7 +375,9 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
         raise ValueError("invalid pm_by_main_cli")
     direct = policies.get("pm_direct_author_by_main_cli", {})
     if not isinstance(direct, dict) or any(
-        key not in ("gemini.app", "pi") or pm != "xiaolongbao" or routing.get(key) != pm
+        not isinstance(key, str) or not key.strip()
+        or not isinstance(pm, str) or pm not in members
+        or routing.get(key) != pm
         for key, pm in direct.items()
     ):
         raise ValueError("invalid pm_direct_author_by_main_cli")
@@ -434,6 +481,185 @@ def load_guide(path: Path | str | None = None) -> dict[str, Any]:
             if key in projects and not _strings(projects[key]):
                 raise ValueError(f"guide projects.{key} must be a string list")
     return data
+
+
+def _validate_web_config(ident: str, web_cfg: Any, known_kinds: set[str]) -> None:
+    if not isinstance(web_cfg, dict):
+        raise ValueError(f"members.{ident}.web must be an object")
+    url = web_cfg.get("url")
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise ValueError(f"members.{ident}.web.url must be an https:// string")
+    allowed = web_cfg.get("allowed_models")
+    if not _strings(allowed) or any(m.startswith("-") or m.split() != [m] for m in allowed):
+        raise ValueError(f"members.{ident}.web.allowed_models must be a nonempty model list")
+    default_model = web_cfg.get("default_model")
+    if default_model not in allowed:
+        raise ValueError(f"members.{ident}.web.default_model must be in allowed_models")
+    ui_models = web_cfg.get("ui_model_labels")
+    if (
+        not isinstance(ui_models, dict)
+        or set(ui_models) != set(allowed)
+        or any(not isinstance(v, str) or not v.strip() for v in ui_models.values())
+    ):
+        raise ValueError(f"members.{ident}.web.ui_model_labels must map every allowed model to a nonempty label")
+    roles = web_cfg.get("model_roles")
+    if roles is not None:
+        if (
+            not isinstance(roles, dict)
+            or set(roles) != set(allowed)
+            or any(not isinstance(v, str) or not v.strip() for v in roles.values())
+        ):
+            raise ValueError(f"members.{ident}.web.model_roles must map every allowed model to a nonempty role")
+    levels = web_cfg.get("effort_levels")
+    if not _strings(levels):
+        raise ValueError(f"members.{ident}.web.effort_levels must be a nonempty string list")
+    worker_levels = web_cfg.get("worker_effort_levels")
+    if not _strings(worker_levels) or worker_levels != [e for e in levels if e not in ("max", "xhigh")]:
+        raise ValueError(f"members.{ident}.web.worker_effort_levels must match effort_levels excluding xhigh/max")
+    default_effort = web_cfg.get("default_effort")
+    if default_effort not in worker_levels:
+        raise ValueError(f"members.{ident}.web.default_effort must be in worker_effort_levels")
+    ui_effort = web_cfg.get("ui_effort_map")
+    if not isinstance(ui_effort, dict) or set(ui_effort) != set(levels):
+        raise ValueError(f"members.{ident}.web.ui_effort_map must cover all effort_levels")
+    seen_ticks: set[int] = set()
+    for level_key, spec in ui_effort.items():
+        if (
+            not isinstance(spec, dict)
+            or type(spec.get("tick")) is not int
+            or spec["tick"] < 0
+            or not isinstance(spec.get("label"), str)
+            or not spec["label"].strip()
+        ):
+            raise ValueError(f"members.{ident}.web.ui_effort_map.{level_key} must have non-negative int tick and label")
+        if spec["tick"] in seen_ticks:
+            raise ValueError(f"members.{ident}.web.ui_effort_map duplicate tick {spec['tick']}")
+        seen_ticks.add(spec["tick"])
+    if not isinstance(web_cfg.get("fast_mode"), bool):
+        raise ValueError(f"members.{ident}.web.fast_mode must be a boolean")
+    caps = {}
+    for model_id in sorted(set(allowed)):
+        try:
+            caps[model_id] = get_model_capability(model_id)
+        except ValueError as exc:
+            raise ValueError(f"members.{ident}.web: {exc}") from exc
+    for model_id, cap in caps.items():
+        for level in levels:
+            if not cap.reasoning or level not in cap.supported_effort_levels:
+                raise ValueError(
+                    f"members.{ident}.web: 模型 {model_id} 不支持思考深度 {level!r}"
+                )
+    model_routes = web_cfg.get("model_by_task_kind")
+    if (
+        not isinstance(model_routes, dict)
+        or not model_routes
+        or any(k not in known_kinds or v not in allowed for k, v in model_routes.items())
+    ):
+        raise ValueError(f"members.{ident}.web.model_by_task_kind must use known task_kinds and allowed_models")
+    effort_routes = web_cfg.get("effort_by_task_kind")
+    if (
+        not isinstance(effort_routes, dict)
+        or not effort_routes
+        or any(k not in known_kinds or v not in worker_levels for k, v in effort_routes.items())
+    ):
+        raise ValueError(f"members.{ident}.web.effort_by_task_kind must use known task_kinds and worker_effort_levels")
+    profiles = web_cfg.get("task_profiles")
+    if not isinstance(profiles, dict) or not profiles:
+        raise ValueError(f"members.{ident}.web.task_profiles must be a nonempty object")
+    for key, row in profiles.items():
+        if (
+            not isinstance(key, str)
+            or not key.strip()
+            or not isinstance(row, dict)
+            or not isinstance(row.get("label"), str)
+            or not row["label"].strip()
+            or row.get("model") not in allowed
+            or row.get("effort") not in worker_levels
+        ):
+            raise ValueError(f"members.{ident}.web.task_profiles.{key} is invalid")
+
+
+def resolve_web_config(
+    member_id: str = "chatgpt_web",
+    *,
+    task_kind: str = "image",
+    task_profile: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    fast_mode: bool | None = None,
+    allow_high_effort_override: bool = False,
+    team: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve model, effort and UI control targets for a configured web channel."""
+    team = load_team() if team is None else team
+    members = team.get("members") or {}
+    if member_id not in members:
+        raise ValueError(f"unknown web member: {member_id!r}")
+    web_cfg = members[member_id].get("web")
+    if not isinstance(web_cfg, dict):
+        raise ValueError(f"member {member_id!r} has no web model/effort configuration")
+    parse_task_kind(task_kind)
+    profiles = web_cfg.get("task_profiles") or {}
+    profile_row: dict[str, Any] | None = None
+    if task_profile is not None:
+        if task_profile not in profiles:
+            raise ValueError(
+                f"unknown web task_profile {task_profile!r} for {member_id!r} "
+                f"(allowed: {sorted(profiles)})"
+            )
+        profile_row = profiles[task_profile]
+
+    selected_model = (
+        model
+        if model is not None
+        else (
+            profile_row["model"]
+            if profile_row is not None
+            else (web_cfg.get("model_by_task_kind") or {}).get(task_kind, web_cfg["default_model"])
+        )
+    )
+    allowed_models = web_cfg["allowed_models"]
+    if selected_model not in allowed_models:
+        raise ValueError(
+            f"model {selected_model!r} is not in {member_id}.web.allowed_models: {allowed_models}"
+        )
+
+    selected_effort = (
+        effort
+        if effort is not None
+        else (
+            profile_row["effort"]
+            if profile_row is not None
+            else (web_cfg.get("effort_by_task_kind") or {}).get(task_kind, web_cfg["default_effort"])
+        )
+    )
+    effort_levels = web_cfg["effort_levels"]
+    worker_levels = web_cfg["worker_effort_levels"]
+    if selected_effort not in effort_levels:
+        raise ValueError(
+            f"effort {selected_effort!r} is not in {member_id}.web.effort_levels: {effort_levels}"
+        )
+    if selected_effort not in worker_levels and not allow_high_effort_override:
+        raise ValueError(
+            f"effort {selected_effort!r} exceeds automatic cap {worker_levels}; "
+            "requires explicit user confirmation (allow_high_effort_override=True)"
+        )
+
+    resolved_fast = web_cfg["fast_mode"] if fast_mode is None else bool(fast_mode)
+    ui_effort = web_cfg["ui_effort_map"][selected_effort]
+    return {
+        "member": member_id,
+        "url": web_cfg["url"],
+        "task_kind": task_kind,
+        "task_profile": task_profile,
+        "model": selected_model,
+        "ui_model_label": web_cfg["ui_model_labels"][selected_model],
+        "effort": selected_effort,
+        "ui_effort_label": ui_effort["label"],
+        "ui_effort_tick": ui_effort["tick"],
+        "fast_mode": resolved_fast,
+        "worker_effort_cap": worker_levels[-1],
+    }
 
 
 def resolve_member_id(dispatch_name: str, team: dict[str, Any] | None = None) -> str:

@@ -51,13 +51,13 @@ class SessionIdentityTests(unittest.TestCase):
 
     def test_session_command_shapes(self):
         base = {"protocol": "codex", "output_file": "/tmp/codex-out.txt"}
-        cmd, _ = dispatch.build_cli_command("codex_ro", "prompt", "/fake/codex", task_kind="code", session=base)
+        cmd, _ = dispatch.build_cli_command("codex_ro", "prompt", "/fake/codex", task_kind="code", task_profile="development", session=base)
         self.assertEqual(cmd[:4], ["/fake/codex", "exec", "--skip-git-repo-check", "--sandbox"])
         self.assertIn("--json", cmd)
         self.assertIn("-o", cmd)
         self.assertEqual(cmd[-1], "prompt")
         resume = {**base, "resume_session_id": "11111111-1111-4111-8111-111111111111"}
-        cmd, _ = dispatch.build_cli_command("codex_ro", "prompt", "/fake/codex", task_kind="code", session=resume)
+        cmd, _ = dispatch.build_cli_command("codex_ro", "prompt", "/fake/codex", task_kind="code", task_profile="development", session=resume)
         self.assertEqual(cmd[:3], ["/fake/codex", "exec", "resume"])
         self.assertNotIn("--sandbox", cmd)
         self.assertIn('sandbox_mode="read-only"', cmd)
@@ -66,7 +66,7 @@ class SessionIdentityTests(unittest.TestCase):
 
         cid = "22222222-2222-4222-8222-222222222222"
         cmd, _ = dispatch.build_cli_command(
-            "claude", "prompt", "/fake/claude", task_kind="code",
+            "claude", "prompt", "/fake/claude", task_kind="code", task_profile="development",
             add_dirs=["/tmp"], allowed_tools=["Read"],
             session={"protocol": "claude", "new_session_id": cid},
         )
@@ -75,7 +75,7 @@ class SessionIdentityTests(unittest.TestCase):
         self.assertEqual(cmd[-2:], ["--", "prompt"])
         self.assertLess(cmd.index("--session-id"), cmd.index("--"))
         cmd, _ = dispatch.build_cli_command(
-            "claude", "prompt", "/fake/claude", task_kind="code",
+            "claude", "prompt", "/fake/claude", task_kind="code", task_profile="development",
             session={"protocol": "claude", "resume_session_id": cid},
         )
         self.assertIn("--resume", cmd)
@@ -85,7 +85,7 @@ class SessionIdentityTests(unittest.TestCase):
     def test_pi_and_agy_session_command_shapes(self):
         cid = "44444444-4444-4444-8444-444444444444"
         cmd, _ = dispatch.build_cli_command(
-            "xiaolongbao", "prompt", "/fake/xiaolongbao", task_kind="research",
+            "xiaolongbao", "prompt", "/fake/xiaolongbao", task_kind="research", task_profile="research",
             session={"protocol": "pi", "new_session_id": cid},
         )
         self.assertEqual(cmd[0], "/fake/xiaolongbao")
@@ -97,7 +97,7 @@ class SessionIdentityTests(unittest.TestCase):
         self.assertEqual(cmd[-1], "prompt")
 
         cmd, _ = dispatch.build_cli_command(
-            "xiaolongbao", "prompt", "/fake/xiaolongbao", task_kind="planning",
+            "xiaolongbao", "prompt", "/fake/xiaolongbao", task_kind="planning", task_profile="requirements",
             session={"protocol": "pi", "resume_session_id": cid},
         )
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
@@ -105,7 +105,7 @@ class SessionIdentityTests(unittest.TestCase):
         self.assertEqual(cmd[-1], "prompt")
 
         cmd, _ = dispatch.build_cli_command(
-            "antigravity", "prompt", "/fake/agy", task_kind="code",
+            "antigravity", "prompt", "/fake/agy", task_kind="code", task_profile="development",
             session={"protocol": "agy"},
         )
         self.assertEqual(cmd[:3], ["/fake/agy", "--print", "prompt"])
@@ -113,7 +113,7 @@ class SessionIdentityTests(unittest.TestCase):
         self.assertNotIn("--conversation", cmd)
 
         cmd, _ = dispatch.build_cli_command(
-            "antigravity", "prompt", "/fake/agy", task_kind="code",
+            "antigravity", "prompt", "/fake/agy", task_kind="code", task_profile="development",
             session={"protocol": "agy", "resume_session_id": cid},
         )
         self.assertEqual(cmd[:3], ["/fake/agy", "--print", "prompt"])
@@ -152,7 +152,7 @@ class SessionIdentityTests(unittest.TestCase):
 
 class BoundDispatchTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self)
+        patch_unpaused_team(self, headless=True)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.project = Path(self.temp.name) / "project"
@@ -178,15 +178,15 @@ class BoundDispatchTests(unittest.TestCase):
         with patch.object(dispatch, "resolve_bin", return_value="/fake/codex"), \
              patch.object(dispatch.subprocess, "run", side_effect=self._codex_run) as run:
             first = dispatch.dispatch_cli(
-                "codex_ro", "first", cwd=str(self.project), task_kind="code",
+                "codex_ro", "first", cwd=str(self.project), task_kind="code", task_profile="development",
                 main_cli="deepseek", main_session_id="main-1", terminal=False,
             )
             second = dispatch.dispatch_cli(
-                "codex_ro", "second", cwd=str(self.project), task_kind="code",
+                "codex_ro", "second", cwd=str(self.project), task_kind="code", task_profile="development",
                 main_cli="deepseek", main_session_id="main-1", terminal=False,
             )
             other = dispatch.dispatch_cli(
-                "codex_ro", "third", cwd=str(self.project), task_kind="code",
+                "codex_ro", "third", cwd=str(self.project), task_kind="code", task_profile="development",
                 main_cli="deepseek", main_session_id="main-2", terminal=False,
             )
         self.assertEqual((first, second, other), ("codex says hi", "codex says hi", "codex says hi"))
@@ -221,11 +221,11 @@ class BoundDispatchTests(unittest.TestCase):
         with patch.object(dispatch, "resolve_bin", return_value="/fake/claude"), \
              patch.object(dispatch.subprocess, "run", side_effect=self._claude_run) as run:
             first = dispatch.dispatch_cli(
-                "claude", "first", cwd=str(self.project), reviewer="deepseek", task_kind="code",
+                "claude", "first", cwd=str(self.project), reviewer="deepseek", task_kind="code", task_profile="development",
                 main_cli="codex", main_session_id="claude-main-1", terminal=False,
             )
             second = dispatch.dispatch_cli(
-                "claude", "second", cwd=str(self.project), reviewer="deepseek", task_kind="code",
+                "claude", "second", cwd=str(self.project), reviewer="deepseek", task_kind="code", task_profile="development",
                 main_cli="codex", main_session_id="claude-main-1", terminal=False,
             )
         self.assertEqual((first, second), ("claude says hi", "claude says hi"))
@@ -270,17 +270,17 @@ class BoundDispatchTests(unittest.TestCase):
              patch.object(dispatch.subprocess, "run", side_effect=self._pi_run) as run:
             first = dispatch.dispatch_cli(
                 "xiaolongbao", "first", cwd=str(self.project), reviewer="deepseek",
-                task_kind="research", task_id="task-pi-1",
+                task_kind="research", task_profile="research", task_id="task-pi-1",
                 main_cli="deepseek", main_session_id="pi-main-1", terminal=False,
             )
             mismatch = dispatch.dispatch_cli(
                 "xiaolongbao", "changed effort", cwd=str(self.project), reviewer="deepseek",
-                task_kind="planning", effort="low", task_id="task-pi-1",
+                task_kind="planning", task_profile="requirements", effort="low", task_id="task-pi-1",
                 main_cli="deepseek", main_session_id="pi-main-1", terminal=False,
             )
             second = dispatch.dispatch_cli(
                 "xiaolongbao", "second", cwd=str(self.project), reviewer="deepseek",
-                task_kind="research", task_id="task-pi-1",
+                task_kind="research", task_profile="research", task_id="task-pi-1",
                 main_cli="deepseek", main_session_id="pi-main-1", terminal=False,
             )
         first_cmd = run.call_args_list[0].args[0]
@@ -291,7 +291,7 @@ class BoundDispatchTests(unittest.TestCase):
         self.assertIn("xiaolongbao says hi", second)
         self.assertIn(f"[session_id: {session_id}]", second)
         self.assertEqual(first_cmd[first_cmd.index("--thinking") + 1], "medium")
-        self.assertIn("effort 不匹配", mismatch)
+        self.assertIn("禁止手动指定 model / effort", mismatch)
         self.assertEqual(second_cmd[second_cmd.index("--thinking") + 1], "medium")
         self.assertEqual(self._pi_fixture_session_id(second_cmd), session_id)
         binding = sessions.list_bindings()[0]
@@ -325,7 +325,7 @@ class BoundDispatchTests(unittest.TestCase):
              patch.object(dispatch, "_run_command", side_effect=fake_run):
             first = dispatch.dispatch_cli(
                 "xiaolongbao", "first", cwd=str(self.project), reviewer="deepseek",
-                task_kind="planning", task_id="task-pi-timeout",
+                task_kind="planning", task_profile="requirements", task_id="task-pi-timeout",
                 main_cli="deepseek", main_session_id="pi-timeout-1",
                 timeout_sec=700, terminal=False,
             )
@@ -339,7 +339,7 @@ class BoundDispatchTests(unittest.TestCase):
             self.assertEqual(binding["turns"], 0)
             second = dispatch.dispatch_cli(
                 "xiaolongbao", "second", cwd=str(self.project), reviewer="deepseek",
-                task_kind="planning", task_id="task-pi-timeout",
+                task_kind="planning", task_profile="requirements", task_id="task-pi-timeout",
                 main_cli="deepseek", main_session_id="pi-timeout-1",
                 timeout_sec=700, terminal=False,
             )
@@ -372,11 +372,11 @@ class BoundDispatchTests(unittest.TestCase):
              patch.object(dispatch.subprocess, "run", side_effect=self._agy_run) as run:
             first = dispatch.dispatch_cli(
                 "antigravity", "first", cwd=str(self.project), reviewer="deepseek",
-                task_kind="code", main_cli="deepseek", main_session_id="agy-main-1", terminal=False,
+                task_kind="code", task_profile="development", main_cli="deepseek", main_session_id="agy-main-1", terminal=False,
             )
             second = dispatch.dispatch_cli(
                 "antigravity", "second", cwd=str(self.project), reviewer="deepseek",
-                task_kind="code", main_cli="deepseek", main_session_id="agy-main-1", terminal=False,
+                task_kind="code", task_profile="development", main_cli="deepseek", main_session_id="agy-main-1", terminal=False,
             )
         first_cmd = run.call_args_list[0].args[0]
         second_cmd = run.call_args_list[1].args[0]
@@ -409,7 +409,7 @@ class BoundDispatchTests(unittest.TestCase):
                  patch.object(Path, "home", return_value=home), \
                  patch.object(dispatch, "resolve_bin", return_value="/fake/worker"), \
                  patch.object(dispatch.subprocess, "run", side_effect=run_cli) as run:
-                options = dict(cwd=str(self.project), task_kind="code", reviewer=reviewer,
+                options = dict(cwd=str(self.project), task_kind="code", task_profile="development", reviewer=reviewer,
                                main_cli=main, task_id="shared", terminal=False)
                 first = dispatch.dispatch_cli(member, "first", main_session_id="task-main-1", **options)
                 self.assertNotIn("[ERROR]", first)
@@ -438,7 +438,7 @@ class BoundDispatchTests(unittest.TestCase):
         with patch.object(Path, "home", return_value=home), \
              patch.object(dispatch, "resolve_bin", return_value="/fake/agy"), \
              patch.object(dispatch.subprocess, "run", side_effect=self._agy_run) as run:
-            options = dict(cwd=str(self.project), task_kind="code", reviewer="deepseek",
+            options = dict(cwd=str(self.project), task_kind="code", task_profile="development", reviewer="deepseek",
                            main_cli="deepseek", main_session_id="agy-main", task_id="agy-task", terminal=False)
             self.assertIn("agy says hi", dispatch.dispatch_cli("antigravity", "start", **options))
             self.assertIn("找不到 agy 会话 DB", dispatch.dispatch_cli("antigravity", "next", **options))
@@ -476,7 +476,7 @@ class BoundDispatchTests(unittest.TestCase):
         with patch.object(dispatch, "resolve_bin", return_value="/fake/claude"), \
              patch.object(dispatch.subprocess, "run", side_effect=fake_run):
             result = dispatch.dispatch_cli(
-                "claude", "task", cwd=str(self.project), reviewer="deepseek", task_kind="code",
+                "claude", "task", cwd=str(self.project), reviewer="deepseek", task_kind="code", task_profile="development",
                 main_cli="codex", main_session_id="main-x", terminal=False,
             )
         self.assertEqual(result, "rebuilt ok")
@@ -506,15 +506,15 @@ class BoundDispatchTests(unittest.TestCase):
         with patch.object(dispatch, "resolve_bin", return_value="/fake/codex"), \
              patch.object(dispatch.subprocess, "run", side_effect=fake_run):
             dispatch.dispatch_cli(
-                "codex_ro", "one", cwd=str(self.project), task_kind="code",
+                "codex_ro", "one", cwd=str(self.project), task_kind="code", task_profile="development",
                 main_cli="deepseek", main_session_id="main-A", terminal=False,
             )
-            dispatch.dispatch_cli("codex_ro", "two", cwd=str(self.project), task_kind="code", terminal=False)
+            dispatch.dispatch_cli("codex_ro", "two", cwd=str(self.project), task_kind="code", task_profile="development", terminal=False)
             dispatch.dispatch_cli(
-                "codex_ro", "three", cwd=str(self.project), task_kind="code",
+                "codex_ro", "three", cwd=str(self.project), task_kind="code", task_profile="development",
                 main_cli="deepseek", main_session_id="main-B", terminal=False,
             )
-            dispatch.dispatch_cli("codex_ro", "four", cwd=str(self.project), task_kind="code", terminal=False)
+            dispatch.dispatch_cli("codex_ro", "four", cwd=str(self.project), task_kind="code", task_profile="development", terminal=False)
         self.assertEqual(len(calls), 4)
         self.assertNotIn("resume", calls[0])
         self.assertEqual(calls[1][1:3], ["exec", "resume"])
@@ -582,7 +582,7 @@ class BoundDispatchTests(unittest.TestCase):
         with patch.object(reviews, "_spawn_job", side_effect=fake_spawn), \
              patch.object(reviews, "_attach_artifacts", side_effect=lambda payload, key: payload):
             result = reviews.start_job(
-                "cli", member="claude", prompt="task", reviewer="deepseek", task_kind="code",
+                "cli", member="claude", prompt="task", reviewer="deepseek", task_kind="code", task_profile="development",
                 cwd=str(self.project),
             )
         self.assertEqual(result["job_id"], "job-key")
@@ -594,7 +594,7 @@ class BoundDispatchTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/claude"), \
              patch.object(dispatch.subprocess, "run", return_value=Mock(returncode=0, stdout="ok", stderr="")) as run:
             self.assertEqual(
-                dispatch.dispatch_cli("claude", "task", cwd=str(self.project), reviewer="deepseek", task_kind="code", terminal=False),
+                dispatch.dispatch_cli("claude", "task", cwd=str(self.project), reviewer="deepseek", task_kind="code", task_profile="development", terminal=False),
                 "ok",
             )
         self.assertNotIn("--session-id", run.call_args.args[0])
@@ -604,7 +604,7 @@ class BoundDispatchTests(unittest.TestCase):
         with patch.object(dispatch, "resolve_bin") as resolve, \
              patch.object(dispatch.subprocess, "run") as run:
             err = dispatch.dispatch_cli(
-                "claude", "task", cwd=str(self.project), reviewer="deepseek", task_kind="code",
+                "claude", "task", cwd=str(self.project), reviewer="deepseek", task_kind="code", task_profile="development",
                 main_cli="deepseek",
             )
         self.assertIn("[ERROR]", err)
@@ -617,7 +617,7 @@ class BoundDispatchTests(unittest.TestCase):
              patch.object(reviews.quota, "COOLDOWN_FILE", Path(self.temp.name) / "quota2.json"), \
              patch.object(reviews.subprocess, "Popen") as popen:
             result = reviews.start_job(
-                "cli", member="claude", prompt="task", reviewer="deepseek", task_kind="code",
+                "cli", member="claude", prompt="task", reviewer="deepseek", task_kind="code", task_profile="development",
                 main_cli="deepseek",
             )
         self.assertIn("error", result)

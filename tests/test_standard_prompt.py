@@ -21,7 +21,7 @@ from tests._helpers import patch_unpaused_team
 
 class StandardPromptTests(unittest.TestCase):
     def setUp(self) -> None:
-        patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
+        patch_unpaused_team(self, headless=True, pm="deepseek")  # Codex is a worker in this scenario.
         self.team = config.load_team()
         self.cfg = self.team["dispatch_prompts"]["complex_task_prefix"]
         self.rw_prefix = self.cfg["read_write_prefix"]
@@ -170,12 +170,12 @@ class StandardPromptTests(unittest.TestCase):
             run.return_value.stderr = ""
 
             # Security check must still reject raw prompt starting with '-'
-            bad = dispatch.dispatch_cli("codex_ro", "--malicious-flag", task_kind="doc_review")
+            bad = dispatch.dispatch_cli("codex_ro", "--malicious-flag", task_kind="doc_review", task_profile="doc_review")
             self.assertIn("[ERROR]", bad)
             self.assertFalse(run.called)
 
             # Complex task injects read_only_prefix for codex_ro
-            ok = dispatch.dispatch_cli("codex_ro", "请审阅总纲", task_kind="planning", terminal=False)
+            ok = dispatch.dispatch_cli("codex_ro", "请审阅总纲", task_kind="planning", task_profile="requirements", terminal=False)
             self.assertEqual(ok, "done")
             sent_prompt = run.call_args.args[0][-1]
             self.assertTrue(sent_prompt.startswith(self.ro_prefix))
@@ -186,7 +186,7 @@ class StandardPromptTests(unittest.TestCase):
                 "claude",
                 "制定重构规划",
                 reviewer="deepseek",
-                task_kind="planning",
+                task_kind="planning", task_profile="requirements",
                 add_dirs=["/tmp"],
                 allowed_tools=["Read"],
                 terminal=False,
@@ -198,7 +198,7 @@ class StandardPromptTests(unittest.TestCase):
 
             # skip_standard_prompt=True leaves prompt verbatim
             ok2 = dispatch.dispatch_cli(
-                "codex_ro", "请审阅总纲", task_kind="planning", skip_standard_prompt=True, terminal=False
+                "codex_ro", "请审阅总纲", task_kind="planning", task_profile="requirements", skip_standard_prompt=True, terminal=False
             )
             self.assertEqual(ok2, "done")
             self.assertEqual(run.call_args.args[0][-1], "请审阅总纲")
@@ -212,7 +212,7 @@ class StandardPromptTests(unittest.TestCase):
             run.return_value.stdout = deepseek_final + "\n"
             run.return_value.stderr = ""
 
-            out = dispatch.dispatch_deepseek("审阅世界观提案", author="codex", task_kind="doc_review", terminal=False)
+            out = dispatch.dispatch_deepseek("审阅世界观提案", author="codex", task_kind="doc_review", task_profile="doc_review", terminal=False)
             self.assertEqual(out, "PASS")
             sent_input = run.call_args.kwargs["input"]
             self.assertTrue(sent_input.startswith(self.ro_prefix))
@@ -220,13 +220,13 @@ class StandardPromptTests(unittest.TestCase):
 
             # skip_standard_prompt=True
             out_skip = dispatch.dispatch_deepseek(
-                "审阅世界观提案", author="codex", task_kind="doc_review", skip_standard_prompt=True, terminal=False
+                "审阅世界观提案", author="codex", task_kind="doc_review", task_profile="doc_review", skip_standard_prompt=True, terminal=False
             )
             self.assertEqual(out_skip, "PASS")
             self.assertEqual(run.call_args.kwargs["input"], "审阅世界观提案")
 
             # Exempt probe prompt
-            out_probe = dispatch.dispatch_deepseek("仅回复 GEMINI_BRIDGE_OK", author="codex", task_kind="doc_review", terminal=False)
+            out_probe = dispatch.dispatch_deepseek("仅回复 GEMINI_BRIDGE_OK", author="codex", task_kind="doc_review", task_profile="doc_review", terminal=False)
             self.assertEqual(out_probe, "PASS")
             self.assertEqual(run.call_args.kwargs["input"], "仅回复 GEMINI_BRIDGE_OK")
 
@@ -235,7 +235,7 @@ class StandardPromptTests(unittest.TestCase):
                 tmp.write("# brief\n")
                 brief_path = Path(tmp.name)
             try:
-                out2 = dispatch.dispatch_deepseek(str(brief_path), author="codex", task_kind="doc_review", terminal=False)
+                out2 = dispatch.dispatch_deepseek(str(brief_path), author="codex", task_kind="doc_review", task_profile="doc_review", terminal=False)
                 self.assertEqual(out2, "PASS")
                 sent_brief = run.call_args.kwargs["input"]
                 self.assertTrue(sent_brief.startswith(self.ro_prefix))

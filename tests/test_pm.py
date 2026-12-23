@@ -1,4 +1,7 @@
 import argparse
+import io
+import json
+from contextlib import redirect_stdout
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,14 +10,14 @@ from unittest.mock import patch
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from cowork import budget, config, gate, pm
+from cowork import budget, cli, config, gate, pm
 from tests._helpers import patch_unpaused_team
 
 
 class PMTests(unittest.TestCase):
     def setUp(self):
         patch_unpaused_team(self, pm="codex")
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(pm, "ROOT", self.root))
         self.assertEqual(config.load_team()["pm"], "codex")
         self.parser = argparse.ArgumentParser()
@@ -27,12 +30,13 @@ class PMTests(unittest.TestCase):
         cmd = ("start --task-id sample --task-kind research --author deepseek --reviewer codex "
                "--goal 核算 --scope 只读 --deliverable 表格 --verify 复算 --stop 缺数据")
         self.run_pm(cmd)
+        self.assertEqual([p.name for p in (self.root / "tasks/sample").iterdir()], ["brief.md"])
         with self.assertRaises(FileExistsError):
             self.run_pm(cmd)
         self.assertEqual(self.run_pm("board")["tasks"][0]["status"], "planned")
         kw = dict(member="deepseek", task_id="sample", task_kind="research", model="deepseek-reasoner", prompt_chars=20)
         first = budget.begin_dispatch(**kw)
-        budget.finish_dispatch(first, usage={"input_tokens": 50})
+        budget.finish_dispatch(first, usage={"input_tokens": 50, "cached_input_tokens": 20, "output_tokens": 9})
         reject = f"reject --task-id sample --attempt-id {first} --reason 漏算"
         self.assertEqual(self.run_pm(reject)["tasks"][0]["status"], "rework")
         with self.assertRaises(ValueError):
@@ -50,6 +54,47 @@ class PMTests(unittest.TestCase):
                             "research", task_id="sample", attempt_id=second)
         row = self.run_pm("board")["tasks"][0]
         self.assertEqual((row["status"], row["input_tokens"], row["failed_reviews"]), ("review_passed", 120, 1))
+
+        content = self.run_pm("export-thread --task-id sample")["content"]
+        for value in ("核算", first, second, "deepseek", "author", "deepseek-reasoner", "ok",
+                      "实测 | 50 | 20 | 30 | 9 | 40.00%", "failed", "漏算", "passed", "codex"):
+            self.assertIn(value, content)
+        self.assertFalse((folder / "thread.md").exists())
+
+    def test_board_finds_legacy_thread_without_brief(self):
+        folder = self.root / "tasks/legacy"
+        folder.mkdir(parents=True)
+        (folder / "thread.md").write_text("历史记录")
+        row, = self.run_pm("board")["tasks"]
+        self.assertEqual((row["task_id"], row["status"]), ("legacy", "planned"))
+
+    def test_export_cli_and_atomic_output(self):
+        folder = self.root / "tasks/sample"
+        folder.mkdir(parents=True)
+        brief = folder / "brief.md"
+        brief.write_text("# 核算")
+        out = folder / "thread.md"
+        cmd = ["pm", "export-thread", "--task-id", "sample"]
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(cli.main(cmd), 0)
+        self.assertTrue(stdout.getvalue().startswith("# 核算"))
+        self.assertFalse(out.exists())
+        out.write_text("旧文本")
+        with patch.object(Path, "replace", side_effect=OSError("failure")), self.assertRaises(OSError):
+            self.run_pm(f"export-thread --task-id sample --out {out}")
+        self.assertEqual(out.read_text(), "旧文本")
+        self.assertEqual(set(folder.iterdir()), {brief, out})
+        with redirect_stdout(io.StringIO()) as response:
+            self.assertEqual(cli.main(cmd + ["--out", str(out), "--json"]), 0)
+        self.assertEqual(json.loads(response.getvalue())["out"], str(out))
+        self.assertEqual(out.read_text(), stdout.getvalue())
+        out.unlink()
+        for target in (brief, folder / "missing"):
+            out.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, "软链"):
+                self.run_pm(f"export-thread --task-id sample --out {out}")
+            out.unlink()
+        self.assertEqual(brief.read_text(), "# 核算")
 
     def test_cache_and_older_open_rows_do_not_replace_latest_work(self):
         kw = dict(member="deepseek", model="deepseek-reasoner", task_kind="research")

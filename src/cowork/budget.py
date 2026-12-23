@@ -7,14 +7,19 @@ enabled, a start event also reserves the call against the daily budget.
 
 from __future__ import annotations
 
+import copy
 import fcntl
+import io
 import json
 import logging
 import os
 import stat
+import threading
 import time
 import uuid
+from collections.abc import Mapping
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -94,25 +99,99 @@ def _ledger_lock() -> Iterator[Path]:
         os.close(fd)
 
 
+def _parse_event_line(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            text = bytes(raw).decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    elif isinstance(raw, str):
+        text = raw
+    else:
+        return None
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        event = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def _parse_events_data(data: bytes | str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    if isinstance(data, str):
+        segments = data.split("\n")
+        trailing_newline = data.endswith("\n")
+    else:
+        segments = data.split(b"\n")
+        trailing_newline = data.endswith(b"\n")
+    lines = segments[:-1] if segments else []
+    trailing = None if trailing_newline else (segments[-1] if segments else None)
+    for raw_line in lines:
+        event = _parse_event_line(raw_line)
+        if event is not None:
+            events.append(event)
+    if trailing is not None:
+        # Keep a valid JSON object without a trailing newline (test fixtures),
+        # but safely ignore truncated UTF-8/JSON half lines.
+        event = _parse_event_line(trailing)
+        if event is not None:
+            events.append(event)
+    return events
+
+
 def _read_events(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     events: list[dict[str, Any]] = []
     try:
-        with path.open(encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(event, dict):
-                    events.append(event)
-    except OSError as exc:
+        with path.open("rb") as handle:
+            if isinstance(handle, io.TextIOBase):
+                # Tolerate test doubles that return a text wrapper regardless of
+                # the requested binary mode, while skipping undecodable tails.
+                while True:
+                    try:
+                        line = handle.readline()
+                    except UnicodeError:
+                        break
+                    except OSError as exc:
+                        logger.warning("usage ledger read failed path=%s err=%s", path, exc)
+                        break
+                    if not line:
+                        break
+                    event = _parse_event_line(line)
+                    if event is not None:
+                        events.append(event)
+                return events
+            data = handle.read()
+            if isinstance(data, (bytes, bytearray, str)):
+                return _parse_events_data(data)
+            return []
+    except (OSError, UnicodeError) as exc:
         logger.warning("usage ledger read failed path=%s err=%s", path, exc)
     return events
+
+
+_REAL_READ_EVENTS = _read_events
+_LEDGER_CACHE_LOCK = threading.Lock()
+_LEDGER_CACHE: dict[tuple[str, str], tuple[tuple[int, int, int], dict[str, list[dict[str, Any]]]]] = {}
+
+
+def _ledger_stat_key(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _invalidate_ledger_cache(path: Path) -> None:
+    prefix = str(path)
+    with _LEDGER_CACHE_LOCK:
+        for key in [k for k in _LEDGER_CACHE if k[0] == prefix]:
+            _LEDGER_CACHE.pop(key, None)
 
 
 def _append_event(path: Path, event: dict[str, Any]) -> None:
@@ -121,6 +200,7 @@ def _append_event(path: Path, event: dict[str, Any]) -> None:
         handle.write(line + "\n")
         handle.flush()
         os.fsync(handle.fileno())
+    _invalidate_ledger_cache(path)
 
 
 def _normalize_usage(usage: Any) -> dict[str, int]:
@@ -142,15 +222,52 @@ def _normalize_usage(usage: Any) -> dict[str, int]:
 
     result: dict[str, int] = {}
     input_tokens = pick(("input_tokens", "inputTokens", "prompt_tokens", "input"))
-    cached = pick(("cached_input_tokens", "cache_read_input_tokens", "cacheRead", "cached_tokens"))
+    cached = pick((
+        "cached_input_tokens", "cache_read_input_tokens", "cacheRead",
+        "cacheReadTokens", "cached_tokens",
+    ))
     output_tokens = pick(("output_tokens", "outputTokens", "completion_tokens", "output"))
-    if input_tokens is not None:
-        result["input_tokens"] = input_tokens
+    net_semantics = (
+        any(key in usage for key in ("cacheRead", "cacheReadTokens", "cache_read_input_tokens"))
+        or usage.get("_input_excludes_cache") is True
+        or (
+            input_tokens is not None
+            and cached is not None
+            and cached > input_tokens
+        )
+        or (input_tokens is None and cached is not None)
+    )
+    if input_tokens is not None or cached is not None:
+        raw_input = input_tokens if input_tokens is not None else 0
+        if net_semantics:
+            # Pi/DeepSeek/Claude report uncached input separately from cache reads.
+            result["input_tokens"] = raw_input + (cached or 0)
+            result["uncached_input_tokens"] = raw_input
+        else:
+            # Codex/OpenAI already include cached tokens inside input_tokens.
+            result["input_tokens"] = raw_input
+            result["uncached_input_tokens"] = max(0, raw_input - (cached or 0))
     if cached is not None:
         result["cached_input_tokens"] = cached
     if output_tokens is not None:
         result["output_tokens"] = output_tokens
     return result
+
+
+def infer_attempt_role(row: dict[str, Any]) -> str:
+    """Classify ledger rows as author work or reviewer/audit work."""
+    if not isinstance(row, dict):
+        return "author"
+    role = row.get("role")
+    if role in ("author", "reviewer"):
+        return role
+    if (
+        row.get("worker") in ("codex_ro", "deepseek_ro")
+        or row.get("task_kind") in ("doc_review", "second_opinion")
+        or row.get("source") in ("dispatch_deepseek", "codex_review")
+    ):
+        return "reviewer"
+    return "author"
 
 
 def _merge_attempts(events: list[dict[str, Any]], day: str | None = None) -> list[dict[str, Any]]:
@@ -168,6 +285,7 @@ def _merge_attempts(events: list[dict[str, Any]], day: str | None = None) -> lis
         if current is None:
             current = {
                 "attempt_id": attempt_id,
+                "ts": event.get("ts"),
                 "day": event.get("day"),
                 "member": event.get("member") or "unknown",
                 "worker": event.get("worker"),
@@ -177,6 +295,8 @@ def _merge_attempts(events: list[dict[str, Any]], day: str | None = None) -> lis
                 "task_id": event.get("task_id"),
                 "session_id": event.get("session_id"),
                 "source": event.get("source"),
+                "role": event.get("role"),
+                "pid": event.get("pid"),
                 "requested_effort": event.get("requested_effort"),
                 "effective_effort": event.get("effective_effort"),
                 "effort_clamped": event.get("effort_clamped"),
@@ -185,6 +305,7 @@ def _merge_attempts(events: list[dict[str, Any]], day: str | None = None) -> lis
                 "output_chars": int(event.get("output_chars") or 0),
                 "input_tokens": int(event.get("input_tokens") or 0),
                 "cached_input_tokens": int(event.get("cached_input_tokens") or 0),
+                "uncached_input_tokens": int(event.get("uncached_input_tokens") or 0),
                 "output_tokens": int(event.get("output_tokens") or 0),
                 "estimated": bool(event.get("estimated", False)),
                 "cached": bool(event.get("cached", False)),
@@ -208,11 +329,17 @@ def _merge_attempts(events: list[dict[str, Any]], day: str | None = None) -> lis
                     current["estimated"] = bool(event["estimated"])
             if event.get("cached_input_tokens") is not None:
                 current["cached_input_tokens"] = int(event["cached_input_tokens"])
+            if event.get("uncached_input_tokens") is not None:
+                current["uncached_input_tokens"] = int(event["uncached_input_tokens"])
+            if event.get("role") in ("author", "reviewer") and current.get("role") is None:
+                current["role"] = event["role"]
         else:
             # Older/flat event without phases: last event wins for outcome fields.
             for key in ("outcome", "output_chars", "output_tokens", "duration_ms", "error"):
                 if event.get(key) is not None:
                     current[key] = event[key]
+            if event.get("role") in ("author", "reviewer") and current.get("role") is None:
+                current["role"] = event["role"]
     rows = [attempts[attempt_id] for attempt_id in order]
     if day is not None:
         rows = [row for row in rows if row.get("day") == day]
@@ -224,6 +351,7 @@ def _zero_totals() -> dict[str, int]:
         "calls": 0,
         "input_tokens": 0,
         "cached_input_tokens": 0,
+        "uncached_input_tokens": 0,
         "output_tokens": 0,
         "estimated_calls": 0,
     }
@@ -242,6 +370,7 @@ def _summarize_attempts(rows: list[dict[str, Any]], day: str) -> dict[str, Any]:
             table[key] = {
                 "calls": 0, "cache_hits": 0,
                 "input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0,
+                "uncached_input_tokens": 0,
             }
         return table[key]
 
@@ -256,6 +385,7 @@ def _summarize_attempts(rows: list[dict[str, Any]], day: str) -> dict[str, Any]:
         totals["calls"] += 1
         totals["input_tokens"] += int(row.get("input_tokens") or 0)
         totals["cached_input_tokens"] += int(row.get("cached_input_tokens") or 0)
+        totals["uncached_input_tokens"] += int(row.get("uncached_input_tokens") or 0)
         totals["output_tokens"] += int(row.get("output_tokens") or 0)
         if row.get("estimated"):
             totals["estimated_calls"] += 1
@@ -263,6 +393,7 @@ def _summarize_attempts(rows: list[dict[str, Any]], day: str) -> dict[str, Any]:
         member_row["input_tokens"] += int(row.get("input_tokens") or 0)
         member_row["output_tokens"] += int(row.get("output_tokens") or 0)
         member_row["cached_input_tokens"] += int(row.get("cached_input_tokens") or 0)
+        member_row["uncached_input_tokens"] += int(row.get("uncached_input_tokens") or 0)
         kind = str(row.get("task_kind") or "unknown")
         by_task_kind[kind] = by_task_kind.get(kind, 0) + 1
         model = str(row.get("model") or "unknown")
@@ -311,12 +442,28 @@ def _summarize_acceptances(events: list[dict[str, Any]], day: str | None) -> dic
     }
 
 
-def summarize(day: str | None = None) -> dict[str, Any]:
+def summarize(
+    day: str | None = None,
+    snapshot: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     target_day = day or today()
-    with _ledger_lock() as path:
-        events = _read_events(path)
-    summary = _summarize_attempts(_merge_attempts(events, target_day), target_day)
-    summary["acceptance"] = _summarize_acceptances(events, target_day)
+    if snapshot is None:
+        scoped = ledger_snapshot(target_day)
+        attempts = scoped.get("attempts") if isinstance(scoped, Mapping) else []
+        acceptances = scoped.get("acceptances") if isinstance(scoped, Mapping) else []
+    else:
+        raw_attempts = snapshot.get("attempts") if isinstance(snapshot, Mapping) else None
+        raw_acceptances = snapshot.get("acceptances") if isinstance(snapshot, Mapping) else None
+        attempts = [
+            row for row in (raw_attempts if isinstance(raw_attempts, list) else [])
+            if isinstance(row, Mapping) and row.get("day") == target_day
+        ]
+        acceptances = [
+            event for event in (raw_acceptances if isinstance(raw_acceptances, list) else [])
+            if isinstance(event, Mapping) and event.get("day") == target_day
+        ]
+    summary = _summarize_attempts(attempts, target_day)
+    summary["acceptance"] = _summarize_acceptances(acceptances, target_day)
     return summary
 
 
@@ -403,10 +550,13 @@ def begin_dispatch(
     worker: str | None = None,
     task_id: str | None = None,
     session_id: str | None = None,
+    role: str | None = None,
 ) -> str:
     data = _load_team_for(team)
     canonical = _canonical_member(member, data)
     prompt_chars = int(prompt_chars or 0)
+    if role not in (None, "author", "reviewer"):
+        raise ValueError("role 必须是 'author'、'reviewer' 或 None")
     event = {
         "ts": _iso(),
         "day": today(),
@@ -424,6 +574,8 @@ def begin_dispatch(
         "task_id": task_id,
         "session_id": session_id,
         "source": source,
+        "role": role,
+        "pid": os.getpid(),
         "prompt_chars": prompt_chars,
         "input_tokens": estimate_tokens(prompt_chars),
         "output_chars": 0,
@@ -467,6 +619,8 @@ def finish_dispatch(
         event["input_tokens"] = normalized["input_tokens"]
     if "cached_input_tokens" in normalized:
         event["cached_input_tokens"] = normalized["cached_input_tokens"]
+    if "uncached_input_tokens" in normalized:
+        event["uncached_input_tokens"] = normalized["uncached_input_tokens"]
     if "output_tokens" in normalized:
         event["output_tokens"] = normalized["output_tokens"]
         event["estimated"] = False
@@ -584,6 +738,99 @@ def record_acceptance(
         _append_event(path, event)
 
 
+def _parse_event_ts(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return parsed.timestamp()
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return time.mktime(time.strptime(text, fmt))
+        except ValueError:
+            continue
+    return None
+
+
+def _pid_is_alive(pid: Any) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+    except OverflowError:
+        return False
+    except OSError:
+        # Unknown error: conservatively treat the process as still alive.
+        return True
+    return True
+
+
+def reconcile_stale_attempts(max_age_sec: float = 7200, dry_run: bool = False) -> int:
+    """Append aborted finish events for orphaned running attempts (append-only)."""
+    if (
+        isinstance(max_age_sec, bool)
+        or not isinstance(max_age_sec, (int, float))
+        or max_age_sec < 0
+    ):
+        raise ValueError("max_age_sec 必须是非负数")
+    from . import sessions as session_store
+
+    now = _now()
+    reconciled = 0
+    with _ledger_lock() as path:
+        events = _read_events(path)
+        rows = _merge_attempts(events)
+        for row in rows:
+            if row.get("outcome") != "running":
+                continue
+            started_ts = _parse_event_ts(row.get("ts"))
+            if started_ts is None or now - started_ts <= max_age_sec:
+                continue
+            pid = row.get("pid")
+            has_pid = isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+            if has_pid and _pid_is_alive(pid):
+                continue
+            try:
+                active_lock = session_store.has_active_dispatch_lock(
+                    task_id=row.get("task_id"),
+                    worker=row.get("worker"),
+                    session_id=row.get("session_id"),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "reconcile active lock probe failed attempt=%s err=%s",
+                    row.get("attempt_id"), exc,
+                )
+                continue
+            if active_lock:
+                continue
+            if not has_pid and max_age_sec < 300:
+                # Legacy rows without a pid cannot be confirmed orphaned quickly.
+                continue
+            attempt_id = row.get("attempt_id")
+            if not isinstance(attempt_id, str) or not attempt_id:
+                continue
+            reconciled += 1
+            if dry_run:
+                continue
+            _append_event(path, {
+                "ts": _iso(),
+                "day": row.get("day") or today(),
+                "attempt_id": attempt_id,
+                "phase": "finish",
+                "outcome": "aborted",
+                "error": "stale_running_reconciled",
+            })
+    return reconciled
+
+
 def attempt_is_open(attempt_id: str) -> bool:
     """Return True when a dispatch attempt has a start event but no finish event yet."""
     if not isinstance(attempt_id, str) or not attempt_id:
@@ -605,8 +852,16 @@ def _is_open(events, attempt_id: str) -> bool:
     return started
 
 
-def ledger_snapshot(day: str | None = None) -> dict[str, list[dict[str, Any]]]:
-    with _ledger_lock() as path:
+def _fallback_ledger_snapshot(
+    path: Path,
+    day: str | None,
+) -> dict[str, list[dict[str, Any]]]:
+    try:
+        with _ledger_lock() as locked:
+            events = _read_events(locked)
+    except OSError:
+        # Read-only ledger directories cannot create the lock file. Reading the
+        # append-only JSONL directly still preserves the fallback contract.
         events = _read_events(path)
     acceptances = [
         event for event in events
@@ -618,6 +873,46 @@ def ledger_snapshot(day: str | None = None) -> dict[str, list[dict[str, Any]]]:
         "attempts": _merge_attempts(events, day),
         "acceptances": acceptances,
     }
+
+
+def _filter_snapshot_by_task(
+    snapshot: dict[str, list[dict[str, Any]]],
+    task_id: str,
+) -> dict[str, list[dict[str, Any]]]:
+    attempts = [a for a in snapshot["attempts"] if a.get("task_id") == task_id]
+    ids = {a["attempt_id"] for a in attempts if a.get("attempt_id")}
+    acceptances = [
+        a for a in snapshot["acceptances"]
+        if a.get("task_id") == task_id
+        or (not a.get("task_id") and a.get("source_attempt_id") in ids)
+    ]
+    return {"attempts": attempts, "acceptances": acceptances}
+
+
+def ledger_snapshot(
+    day: str | None = None,
+    *,
+    task_id: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    path = ledger_path()
+    cache_key = (str(path), day or "")
+    use_cache = _read_events is _REAL_READ_EVENTS
+    stat_key = _ledger_stat_key(path) if use_cache else None
+    if use_cache and stat_key is not None:
+        with _LEDGER_CACHE_LOCK:
+            cached = _LEDGER_CACHE.get(cache_key)
+            if cached is not None and cached[0] == stat_key:
+                snap = copy.deepcopy(cached[1])
+                return _filter_snapshot_by_task(snap, task_id) if task_id is not None else snap
+    snap = _fallback_ledger_snapshot(path, day)
+    if use_cache and stat_key is not None:
+        post_stat = _ledger_stat_key(path)
+        if post_stat is not None and post_stat == stat_key:
+            with _LEDGER_CACHE_LOCK:
+                if len(_LEDGER_CACHE) > 32:
+                    _LEDGER_CACHE.clear()
+                _LEDGER_CACHE[cache_key] = (post_stat, copy.deepcopy(snap))
+    return _filter_snapshot_by_task(snap, task_id) if task_id is not None else snap
 
 
 def budget_status(team: dict[str, Any] | None = None, day: str | None = None) -> dict[str, Any]:

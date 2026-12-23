@@ -28,7 +28,7 @@ _CLI_JOB_FIELDS = frozenset({
     "task_profile", "difficulty", "risk", "long_context", "reasoning_insufficient", "same_hypothesis_failures",
     "member", "prompt", "cwd", "timeout_sec", "model", "effort", "reviewer",
     "task_kind", "platform", "fallback_reason", "fallback_evidence",
-    "channel_fallback_reason", "chatgpt_web_evidence", "add_dirs", "allowed_tools",
+    "channel_fallback_reason", "chatgpt_web_evidence", "add_dirs", "allowed_tools", "attach_paths",
     "skip_standard_prompt", "allow_self_cli", "max_return_chars", "log_dir",
     "context_files", "include_diff", "main_cli", "main_session_id",
     "fresh_session", "task_id", "allow_cache", "terminal",
@@ -40,6 +40,24 @@ _DEEPSEEK_JOB_FIELDS = frozenset({
     "chatgpt_web_evidence", "skip_standard_prompt", "max_return_chars", "log_dir",
     "context_files", "include_diff", "terminal", "fresh_session", "task_id", "allow_cache",
 })
+
+
+def _review_attempt_role(
+    member: str,
+    *,
+    task_kind: str | None = None,
+    source: str | None = None,
+    kind: str | None = None,
+) -> str:
+    if kind == "deepseek":
+        return "reviewer"
+    if (
+        member in ("codex_ro", "deepseek_ro")
+        or task_kind in ("doc_review", "second_opinion")
+        or source in ("dispatch_deepseek", "codex_review")
+    ):
+        return "reviewer"
+    return "author"
 
 
 def _active_state_dir() -> Path:
@@ -289,6 +307,57 @@ def _spawn_job(payload_data: dict, limit: int | None, full_error: str = "后台�
     return key, None
 
 
+def _launch_budgeted_job(
+    *,
+    member: str,
+    team: dict,
+    meta: dict,
+    request: dict,
+    prompt_text: object,
+    source: str,
+    role: str,
+    payload: dict,
+    limit: int | None,
+    id_field: str,
+    full_error: str | None = None,
+) -> dict:
+    try:
+        attempt_id = budget.begin_dispatch(
+            member=member,
+            worker=member,
+            team=team,
+            model=meta.get("model"),
+            requested_effort=meta.get("effort_requested") or meta.get("effective_effort"),
+            effective_effort=meta.get("effective_effort"),
+            effort_clamped=meta.get("effort_clamped"),
+            route_reason=meta.get("route_reason"),
+            task_kind=request.get("task_kind"),
+            task_profile=request.get("task_profile"),
+            task_id=request.get("task_id"),
+            prompt_chars=len(prompt_text) if isinstance(prompt_text, str) else 0,
+            source=source,
+            role=role,
+        )
+    except (ValueError, OSError) as exc:
+        return {"error": str(exc)}
+
+    started = time.perf_counter()
+    spawn_kwargs = {"full_error": full_error} if full_error is not None else {}
+    key, error = _spawn_job({**payload, "attempt_id": attempt_id}, limit, **spawn_kwargs)
+    if error:
+        try:
+            budget.finish_dispatch(
+                attempt_id,
+                outcome="error",
+                duration_ms=(time.perf_counter() - started) * 1000,
+                error=error,
+            )
+        except (ValueError, OSError) as exc:
+            print(f"budget finish failed: {exc}", file=sys.stderr)
+        return {"error": error}
+    return _attach_artifacts({id_field: key, "status": "running"}, key)
+
+
 def start_job(kind: str, **request) -> dict:
     """Start an asynchronous CLI or DeepSeek job and return a cross-connection job_id."""
     if kind not in _JOB_KINDS:
@@ -323,11 +392,7 @@ def start_job(kind: str, **request) -> dict:
         resolved_cwd = _validate_cwd(request.get("cwd"))
         if resolved_cwd is not None:
             request["cwd"] = resolved_cwd
-        if (
-            kind == "cli"
-            and request.get("main_cli") is None
-            and request.get("main_session_id") is None
-        ):
+        if kind == "cli" and request.get("main_cli") is None and request.get("main_session_id") is None:
             active = sessions.get_active_main()
             if active is not None:
                 request["main_cli"], request["main_session_id"] = active
@@ -335,6 +400,7 @@ def start_job(kind: str, **request) -> dict:
             team, _specs, _command, meta = validate_cli_dispatch(
                 request["member"],
                 request.get("prompt"),
+                terminal=request.get("terminal", False),
                 model=request.get("model"),
                 effort=request.get("effort"),
                 task_profile=request.get("task_profile"),
@@ -351,6 +417,7 @@ def start_job(kind: str, **request) -> dict:
                 chatgpt_web_evidence=request.get("chatgpt_web_evidence"),
                 add_dirs=request.get("add_dirs"),
                 allowed_tools=request.get("allowed_tools"),
+                attach_paths=request.get("attach_paths"),
                 allow_self_cli=bool(request.get("allow_self_cli", False)),
                 context_files=request.get("context_files"),
                 include_diff=bool(request.get("include_diff", False)),
@@ -362,6 +429,7 @@ def start_job(kind: str, **request) -> dict:
         else:
             validate_deepseek_dispatch(
                 request.get("task"),
+                terminal=request.get("terminal", False),
                 timeout_sec=limit,
                 effort=request.get("effort"),
                 task_profile=request.get("task_profile"),
@@ -397,39 +465,24 @@ def start_job(kind: str, **request) -> dict:
 
     member_for_budget = request.get("member") if kind == "cli" else "deepseek"
     prompt_text = request.get("prompt") if kind == "cli" else request.get("task")
-    try:
-        attempt_id = budget.begin_dispatch(
-            member=member_for_budget,
-            worker=member_for_budget,
-            team=team,
-            model=meta.get("model"),
-            requested_effort=meta.get("effort_requested") or meta.get("effective_effort"),
-            effective_effort=meta.get("effective_effort"),
-            effort_clamped=meta.get("effort_clamped"),
-            route_reason=meta.get("route_reason"),
+    source = f"{kind}_job"
+    return _launch_budgeted_job(
+        member=member_for_budget,
+        team=team,
+        meta=meta,
+        request=request,
+        prompt_text=prompt_text,
+        source=source,
+        role=_review_attempt_role(
+            member_for_budget,
             task_kind=request.get("task_kind"),
-            task_profile=request.get("task_profile"),
-            task_id=request.get("task_id"),
-            prompt_chars=len(prompt_text) if isinstance(prompt_text, str) else 0,
-            source=f"{kind}_job",
-        )
-    except (ValueError, OSError) as exc:
-        return {"error": str(exc)}
-
-    started = time.perf_counter()
-    key, error = _spawn_job({"kind": kind, "request": request, "attempt_id": attempt_id}, limit)
-    if error:
-        try:
-            budget.finish_dispatch(
-                attempt_id,
-                outcome="error",
-                duration_ms=(time.perf_counter() - started) * 1000,
-                error=error,
-            )
-        except (ValueError, OSError) as exc:
-            print(f"budget finish failed: {exc}", file=sys.stderr)
-        return {"error": error}
-    return _attach_artifacts({"job_id": key, "status": "running"}, key)
+            source=source,
+            kind=kind,
+        ),
+        payload={"kind": kind, "request": request},
+        limit=limit,
+        id_field="job_id",
+    )
 
 
 def start(**request):
@@ -439,11 +492,6 @@ def start(**request):
         return {"error": "timeout_sec 须为正整数或 None（不限超时）"}
     try:
         quota.check_available("codex_ro")
-    except ValueError as exc:
-        return {"error": str(exc)}
-    team = None
-    meta: dict = {}
-    try:
         resolved_cwd = _validate_cwd(request.get("cwd"))
         if resolved_cwd is not None:
             request["cwd"] = resolved_cwd
@@ -468,6 +516,7 @@ def start(**request):
             fallback_evidence=request.get("fallback_evidence"),
             channel_fallback_reason=request.get("channel_fallback_reason"),
             chatgpt_web_evidence=request.get("chatgpt_web_evidence"),
+            attach_paths=request.get("attach_paths"),
             context_files=request.get("context_files"),
             include_diff=bool(request.get("include_diff", False)),
             main_cli=request.get("main_cli"),
@@ -477,39 +526,19 @@ def start(**request):
         )
     except ValueError as exc:
         return {"error": str(exc)}
-    prompt_text = request.get("prompt")
-    try:
-        attempt_id = budget.begin_dispatch(
-            member="codex_ro",
-            worker="codex_ro",
-            team=team,
-            model=meta.get("model"),
-            requested_effort=meta.get("effort_requested") or meta.get("effective_effort"),
-            effective_effort=meta.get("effective_effort"),
-            effort_clamped=meta.get("effort_clamped"),
-            route_reason=meta.get("route_reason"),
-            task_kind=request.get("task_kind"),
-            task_profile=request.get("task_profile"),
-            task_id=request.get("task_id"),
-            prompt_chars=len(prompt_text) if isinstance(prompt_text, str) else 0,
-            source="codex_review",
-        )
-    except (ValueError, OSError) as exc:
-        return {"error": str(exc)}
-    started = time.perf_counter()
-    key, error = _spawn_job({**request, "attempt_id": attempt_id}, limit, full_error="只读请求已满，请稍后重试")
-    if error:
-        try:
-            budget.finish_dispatch(
-                attempt_id,
-                outcome="error",
-                duration_ms=(time.perf_counter() - started) * 1000,
-                error=error,
-            )
-        except (ValueError, OSError) as exc:
-            print(f"budget finish failed: {exc}", file=sys.stderr)
-        return {"error": error}
-    return _attach_artifacts({"review_id": key, "status": "running"}, key)
+    return _launch_budgeted_job(
+        member="codex_ro",
+        team=team,
+        meta=meta,
+        request=request,
+        prompt_text=request.get("prompt"),
+        source="codex_review",
+        role="reviewer",
+        payload=request,
+        limit=limit,
+        id_field="review_id",
+        full_error="只读请求已满，请稍后重试",
+    )
 
 
 _MAX_READ_WAIT_SEC = 10.0

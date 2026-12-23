@@ -9,10 +9,7 @@ URL="http://${HOST}:${PORT}${PATH_ENDPOINT}"
 PID_FILE="${COWORK_MCP_PID_FILE:-${ROOT}/state/cowork_http_mcp.pid}"
 LOG_DIR="${ROOT}/state/logs"
 LOG_FILE="${LOG_DIR}/cowork_http_mcp.log"
-PYTHON_BIN="${ROOT}/tools/.venv/bin/python"
-if [[ ! -x "${PYTHON_BIN}" ]] && command -v python3 >/dev/null 2>&1; then
-  PYTHON_BIN="$(command -v python3)"
-fi
+PYTHON_BIN="${COWORK_MCP_PYTHON:-${ROOT}/tools/.venv/bin/python}"
 ENTRY_SCRIPT="${ROOT}/tools/cowork_mcp.py"
 
 is_positive_pid() {
@@ -139,7 +136,7 @@ elif [[ -n "${1:-}" ]]; then
 fi
 
 if [[ ! -x "${PYTHON_BIN}" ]]; then
-  echo "[cowork-bridge] ERROR: missing python at ${PYTHON_BIN}" >&2
+  echo "[cowork-bridge] ERROR: missing python interpreter at ${PYTHON_BIN}" >&2
   exit 1
 fi
 

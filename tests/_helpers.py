@@ -8,10 +8,10 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-from cowork import budget, cache, cli, config, dispatch, gate, quota, sessions, terminal
+from cowork import budget, cli, config, dispatch, gate, monitor, pm as pm_mod, quota, sessions, terminal
 
 
-def patch_unpaused_team(testcase: unittest.TestCase, *, pm=None) -> None:
+def patch_unpaused_team(testcase: unittest.TestCase, *, pm=None, headless=False) -> None:
     """Strip operational `paused` flags when loading the default config/team.json.
 
     Explicit `load_team(custom_path)` calls are left untouched so schema and
@@ -22,6 +22,9 @@ def patch_unpaused_team(testcase: unittest.TestCase, *, pm=None) -> None:
     def _unpaused_load(path=None):
         data = real_load(path)
         if path is None:
+            if headless:
+                # Test-local protocol fixtures only. Never change the on-disk policy.
+                data["policies"]["headless_allowed_members"] = list(data["members"])
             if pm is not None:
                 data["pm"] = pm
             for cfg in data["members"].values():
@@ -29,7 +32,7 @@ def patch_unpaused_team(testcase: unittest.TestCase, *, pm=None) -> None:
                 cfg.pop("paused_reason", None)
         return data
 
-    for target in (config, gate, quota, dispatch, cli):
+    for target in (config, gate, quota, dispatch, cli, pm_mod):
         p = patch.object(target, "load_team", side_effect=_unpaused_load)
         p.start()
         testcase.addCleanup(p.stop)
@@ -44,15 +47,18 @@ def patch_unpaused_team(testcase: unittest.TestCase, *, pm=None) -> None:
     p = patch.object(budget, "LEDGER_FILE", Path(session_dir.name) / "usage" / "ledger.jsonl")
     p.start()
     testcase.addCleanup(p.stop)
-    p = patch.object(cache, "CACHE_DIR", Path(session_dir.name) / "cache")
-    p.start()
-    testcase.addCleanup(p.stop)
     p = patch.object(quota, "COOLDOWN_FILE", Path(session_dir.name) / "quota_cooldowns.json")
     p.start()
     testcase.addCleanup(p.stop)
-    p = patch.object(terminal, "TERMINALS_FILE", Path(session_dir.name) / "terminals" / "terminals.json")
+    p = patch.object(terminal, "TERMINAL_DIR", Path(session_dir.name) / "terminal")
     p.start()
     testcase.addCleanup(p.stop)
-    env = patch.dict(os.environ, {"COWORK_TERMINAL_AUTO_OPEN": "0"})
+    p = patch.object(monitor, "MONITOR_DIR", Path(session_dir.name) / "monitor")
+    p.start()
+    testcase.addCleanup(p.stop)
+    env = patch.dict(os.environ, {
+        "COWORK_TERMINAL_AUTO_OPEN": "0",
+        "COWORK_MONITOR_DIR": str(Path(session_dir.name) / "monitor"),
+    })
     env.start()
     testcase.addCleanup(env.stop)

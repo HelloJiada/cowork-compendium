@@ -21,6 +21,10 @@ from tests._helpers import patch_unpaused_team
 class TeamGateTests(unittest.TestCase):
     def setUp(self):
         patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
+        from cowork import config
+        team_gate_load = mock.patch.object(team_gate, "load_team", side_effect=config.load_team)
+        team_gate_load.start()
+        self.addCleanup(team_gate_load.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -63,7 +67,7 @@ class TeamGateTests(unittest.TestCase):
 
     def test_delivery_files(self):
         self.assertTrue(team_gate.check_delivery(**self.delivery, task_kind="code")['ok'])
-        for name in ('brief.md', 'thread.md', 'author.log', 'review.md'):
+        for name in ('brief.md', 'author.log', 'review.md'):
             path = self.root / name
             path.unlink()
             with self.assertRaises(ValueError):
@@ -104,7 +108,7 @@ class TeamGateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 team_gate.check_delivery(**{**self.delivery, "author": "gemini_web", "reviewer": "ds"},
                                          task_kind=kind, web_receipt=str(receipt))
-        for change in ({'channel': 'gemini_web'}, {'channel': 'gemini_web_a'}, {'channel': 'gemini_web_b'},
+        for change in ({'channel': 'local_qwen_image'}, {'channel': 'gemini_web'}, {'channel': 'gemini_web_a'}, {'channel': 'gemini_web_b'},
                        {'task_id': 'old-task'}, {'frozen_file': str(self.root / 'review.md')},
                        {'frozen_sha256': '0' * 64}, {'author_family': 'other'}):
             receipt.write_text(json.dumps({**data, **change}))
@@ -113,40 +117,39 @@ class TeamGateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             team_gate.check_delivery(**self.delivery, task_kind='typo')
 
-    def test_local_qwen_delivery_evidence_and_cli(self):
-        receipt = self.root / 'receipt.json'
-        receipt.write_text(json.dumps({'task_id': self.root.name, 'frozen_file': str(self.root / 'author.log'),
-            'frozen_sha256': hashlib.sha256((self.root / 'author.log').read_bytes()).hexdigest(),
-            'evidence_file': str(self.root / 'review.md'), 'channel': 'local_qwen_image', 'author_family': 'gpt'}))
-        flow, chat = self.root / 'flow.json', self.root / 'chat.json'
-        for path, pool in ((flow, 'google_flow'), (chat, 'chatgpt_web')):
-            path.write_text(json.dumps({'pool': pool, 'status': 'unavailable', 'checked_at': 'now',
-                                        'evidence': str(self.root / 'review.md')}))
-        base = dict(**self.delivery, web_receipt=receipt)
-        with self.assertRaises(ValueError):
-            team_gate.check_delivery(**base, task_kind='video', google_flow_evidence=flow, chatgpt_web_evidence=chat)
-        for kwargs in ({}, {'google_flow_evidence': flow}, {'chatgpt_web_evidence': chat},
-                       {'google_flow_evidence': chat, 'chatgpt_web_evidence': flow},
-                       {'google_flow_evidence': flow, 'chatgpt_web_evidence': chat, 'fallback_reason': 'auth_or_captcha'}):
-            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
-                team_gate.check_delivery(**base, task_kind='image', **kwargs)
-        self.assertTrue(team_gate.check_delivery(**base, task_kind='image', google_flow_evidence=flow, chatgpt_web_evidence=chat)['ok'])
-        args = ['check-delivery', '--author', 'codex', '--reviewer', 'deepseek', '--task-dir', str(self.root),
-                '--author-log', str(self.root / 'author.log'), '--review-file', str(self.root / 'review.md'),
-                '--task-kind', 'image', '--web-receipt', str(receipt)]
-        for extra, expected in (([], 1), (['--google-flow-evidence', str(flow)], 1),
-                                (['--google-flow-evidence', str(flow), '--chatgpt-web-evidence', str(chat)], 0)):
-            with self.subTest(extra=extra), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(gate_main(args + extra), expected)
+    def test_optional_thread_rejects_invalid_files(self):
+        thread = self.root / "thread.md"
+        thread.unlink()
+        self.assertTrue(team_gate.check_delivery(**self.delivery, task_kind="code")["ok"])
+        for target in ("missing", "review.md"):
+            thread.symlink_to(self.root / target)
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "thread"):
+                team_gate.check_delivery(**self.delivery, task_kind="code")
+            thread.unlink()
+        thread.touch()
+        with self.assertRaisesRegex(ValueError, "thread"):
+            team_gate.check_delivery(**self.delivery, task_kind="code")
+        thread.unlink()
+        thread.mkdir()
+        with self.assertRaisesRegex(ValueError, "thread"):
+            team_gate.check_delivery(**self.delivery, task_kind="code")
 
-                review = ['check-review', '--task-kind', 'image', '--author-family', 'gpt',
-                          '--reviewer-family', 'deepseek', '--web-receipt', str(receipt)]
-                self.assertEqual(gate_main(review + extra), expected)
-        from cowork import mcp_server
-        params = dict(task_kind='image', author_family='gpt', reviewer_family='deepseek', web_receipt_path=str(receipt))
-        self.assertEqual(mcp_server.check_review(**params)['severity'], 'S2')
-        self.assertTrue(mcp_server.check_review(**params, google_flow_evidence=str(flow),
-                                                chatgpt_web_evidence=str(chat))['ok'])
+    def test_dispatch_and_visual_fallback(self):
+        from cowork import gate
+        self.assertEqual(gate.ALL_DISPATCH_CHANNELS, ["chatgpt_web", "google_flow", "local_cli"])
+        for kind in gate.KINDS:
+            visual = kind in ("image", "video")
+            for channel in gate.ALL_DISPATCH_CHANNELS + ["gemini_web", "local_qwen_image"]:
+                with self.subTest(kind=kind, channel=channel):
+                    args = dict(task_kind=kind, channel=channel)
+                    if channel in (gate.VISUAL_CHANNELS if visual else {"local_cli"}):
+                        self.assertTrue(gate.check_dispatch(**args)["ok"])
+                        for reason in gate.FALLBACK_REASONS if visual else ("auth_or_captcha",):
+                            with self.assertRaises(ValueError):
+                                gate.check_dispatch(**args, fallback_reason=reason)
+                    else:
+                        with self.assertRaises(ValueError):
+                            gate.check_dispatch(**args)
 
     def test_delivery_requires_kind(self):
         for kind in (None, '', ' ', 42):
@@ -203,7 +206,7 @@ class TeamGateTests(unittest.TestCase):
         receipt = self.root / 'receipt.json'
         receipt.write_text(json.dumps({'task_id': self.root.name, 'frozen_file': str(self.root / 'author.log'), 'frozen_sha256': hashlib.sha256((self.root / 'author.log').read_bytes()).hexdigest(), 'evidence_file': str(self.root / 'review.md'), 'channel': 'chatgpt_web', 'author_family': 'gpt'}))
         args = ['check-delivery', '--author', 'codex', '--reviewer', 'deepseek', '--task-dir', str(self.root), '--author-log', str(self.root / 'author.log'), '--review-file', str(self.root / 'review.md'), '--task-kind', 'image', '--web-receipt', str(receipt)]
-        for platform, expected in ((None, 0), ('generic', 0), ('invalid', 1)):
+        for platform, expected in ((None, 0), ('generic', 0), ('toutiao', 0), ('xiaohongshu', 0), ('invalid', 1)):
             with self.subTest(platform=platform):
                 with contextlib.redirect_stdout(io.StringIO()) as out:
                     code = gate_main(args + (['--platform', platform] if platform else []))

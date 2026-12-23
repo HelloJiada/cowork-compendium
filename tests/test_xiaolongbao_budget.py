@@ -16,7 +16,7 @@ from tests._helpers import patch_unpaused_team
 
 class PiDispatchBudgetTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self)
+        patch_unpaused_team(self, headless=True)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -57,7 +57,7 @@ class PiDispatchBudgetTests(unittest.TestCase):
         with patch.object(dispatch, "load_team", return_value=self.team), \
              patch.object(dispatch, "resolve_bin", return_value=str(self.script)):
             return dispatch.dispatch_cli(
-                "xiaolongbao", "任务", reviewer="deepseek", task_kind=task_kind,
+                "xiaolongbao", "任务", reviewer="deepseek", task_kind=task_kind, task_profile="research",
                 cwd=str(self.root), terminal=False, **kwargs,
             )
 

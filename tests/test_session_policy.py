@@ -15,13 +15,13 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from cowork import budget, cache, config, dispatch, reviews, sessions
+from cowork import budget, config, dispatch, reviews, sessions
 from tests._helpers import patch_unpaused_team
 
 
 class SessionPolicyTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self)
+        patch_unpaused_team(self, headless=True)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cwd = Path(self.tmp.name)
@@ -88,7 +88,7 @@ class SessionPolicyTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/pi"), \
              patch.object(dispatch, "_run_command", side_effect=self._fake_run):
             return dispatch.dispatch_cli(
-                "xiaolongbao", "任务", task_kind=task_kind,
+                "xiaolongbao", "任务", task_kind=task_kind, task_profile="research",
                 cwd=str(self.cwd), terminal=False,
                 main_cli="deepseek" if main_session_id else None, main_session_id=main_session_id,
                 **kwargs,
@@ -187,7 +187,7 @@ class SessionPolicyTests(unittest.TestCase):
         self._dispatch(task_id="task-A")
         sid = sessions.get_task_session("task-A")["session_id"]
         payload = {"kind": "cli", "request": {
-            "member": "xiaolongbao", "prompt": "继续", "task_kind": "research",
+            "member": "xiaolongbao", "prompt": "继续", "task_kind": "research", "task_profile": "research",
             "cwd": str(self.cwd), "task_id": "task-A", "terminal": False,
         }}
         with patch.object(sys, "stdin", StringIO(json.dumps(payload))), \
@@ -205,10 +205,7 @@ class SessionPolicyTests(unittest.TestCase):
 
     def test_native_error_resumes_same_session_with_one_ledger_attempt(self):
         self.native_errors = [("NATIVE_CONNECTION_FAILED", 0)]
-        with patch.object(cache, "enabled", return_value=True), \
-             patch.object(cache, "lookup", return_value=None) as lookup, \
-             patch.object(cache, "store") as store:
-            result = self._dispatch(task_id="pi-recovery", timeout_sec=30, allow_cache=True)
+        result = self._dispatch(task_id="pi-recovery", timeout_sec=30, allow_cache=True)
         record = sessions.get_task_session("pi-recovery")
         sid = record["session_id"]
         self.assertEqual(result, f"ok:{sid}\n\n[session_id: {sid}]")
@@ -226,8 +223,6 @@ class SessionPolicyTests(unittest.TestCase):
         self.assertEqual(self._binding()["turns"], 1)
         self.assertEqual(budget.summarize()["by_outcome"], {"ok": 1})
         self.assertEqual(budget.summarize()["totals"]["input_tokens"], 80)
-        lookup.assert_called_once()
-        store.assert_not_called()
 
     def test_unsupported_native_tool_resumes_same_session_with_dedicated_prompt(self):
         for code in ("UNSUPPORTED_NATIVE_TOOL_REPORT", "UNSUPPORTED_NATIVE_TOOL_EVENT"):
@@ -249,7 +244,7 @@ class SessionPolicyTests(unittest.TestCase):
     def test_background_job_reuses_its_attempt_and_only_publishes_final_result(self):
         self.native_errors = [("NATIVE_STREAM_RESET", 1)]
         payload = {"kind": "cli", "request": {
-            "member": "xiaolongbao", "prompt": "继续", "task_kind": "research",
+            "member": "xiaolongbao", "prompt": "继续", "task_kind": "research", "task_profile": "research",
             "cwd": str(self.cwd), "task_id": "pi-job-recovery", "terminal": False,
         }}
         attempt_id = budget.begin_dispatch(member="xiaolongbao", team=self.team, task_kind="research")
@@ -309,7 +304,7 @@ class SessionPolicyTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/pi"), \
              patch.object(dispatch, "_run_command", side_effect=lose_current_prompt):
             result = dispatch.dispatch_cli(
-                "xiaolongbao", "新一轮任务", task_kind="research", task_id="pi-no-context",
+                "xiaolongbao", "新一轮任务", task_kind="research", task_profile="research", task_id="pi-no-context",
                 cwd=str(self.cwd), terminal=False,
             )
         self.assertIn("NATIVE_CONNECTION_FAILED", result)
@@ -371,12 +366,12 @@ class SessionPolicyTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/pi"), \
              patch.object(dispatch, "_run_command", side_effect=self._fake_run):
             bad_task = dispatch.dispatch_cli(
-                "xiaolongbao", "任务", task_kind="research", cwd=str(self.cwd),
+                "xiaolongbao", "任务", task_kind="research", task_profile="research", cwd=str(self.cwd),
                 main_cli="deepseek", main_session_id="session-policy-main",
                 task_id="  ",
             )
             bad_flag = dispatch.dispatch_cli(
-                "xiaolongbao", "任务", task_kind="research", cwd=str(self.cwd),
+                "xiaolongbao", "任务", task_kind="research", task_profile="research", cwd=str(self.cwd),
                 main_cli="deepseek", main_session_id="session-policy-main",
                 fresh_session="yes",
             )

@@ -92,6 +92,29 @@ class BudgetLedgerTests(unittest.TestCase):
         self.assertEqual(summary["totals"]["output_tokens"], 21)
         self.assertEqual(summary["totals"]["estimated_calls"], 1)
 
+    def test_summarize_reuses_snapshot_and_filters_by_day(self):
+        team = _team_with_budget(daily_calls=10)
+        attempt_id = budget.begin_dispatch(
+            member="deepseek", team=team, task_kind="code", task_id="snap", prompt_chars=12
+        )
+        budget.finish_dispatch(
+            attempt_id,
+            outcome="ok",
+            usage={"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 2},
+        )
+        day = budget.today()
+        snapshot = budget.ledger_snapshot()
+        expected = budget.summarize(day)
+        with patch.object(
+            budget, "ledger_snapshot",
+            side_effect=AssertionError("snapshot path must not re-read the ledger"),
+        ):
+            self.assertEqual(budget.summarize(day, snapshot=snapshot), expected)
+            other_day = "2000-01-01"
+            filtered = budget.summarize(other_day, snapshot=snapshot)
+        self.assertEqual(filtered["totals"]["calls"], 0)
+        self.assertEqual(filtered["day"], other_day)
+
     def test_rejected_call_is_not_recorded(self):
         team = _team_with_budget(daily_calls=1)
         budget.begin_dispatch(member="claude", team=team, prompt_chars=4)
@@ -158,7 +181,7 @@ class BudgetLedgerTests(unittest.TestCase):
 
 class BudgetDispatchIntegrationTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
+        patch_unpaused_team(self, headless=True, pm="deepseek")  # Codex is a worker in this scenario.
 
     def test_dispatch_cli_records_attempt_and_blocks_over_budget(self):
         team = _team_with_budget(daily_calls=1, member_daily_calls={"claude": 1})
@@ -167,10 +190,10 @@ class BudgetDispatchIntegrationTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/claude"), \
              patch.object(dispatch.subprocess, "run", return_value=Mock(returncode=0, stdout="ok")) as run:
             self.assertEqual(
-                dispatch.dispatch_cli("claude", "task", reviewer="deepseek", task_kind="code", terminal=False),
+                dispatch.dispatch_cli("claude", "task", reviewer="deepseek", task_kind="code", task_profile="development", terminal=False),
                 "ok",
             )
-            blocked = dispatch.dispatch_cli("claude", "task2", reviewer="deepseek", task_kind="code", terminal=False)
+            blocked = dispatch.dispatch_cli("claude", "task2", reviewer="deepseek", task_kind="code", task_profile="development", terminal=False)
         self.assertIn("[ERROR]", blocked)
         self.assertIn("预算超限", blocked)
         self.assertEqual(run.call_count, 1)
@@ -189,7 +212,7 @@ class BudgetDispatchIntegrationTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/ds"), \
              patch.object(dispatch.subprocess, "run", return_value=Mock(returncode=0, stdout=final)):
             self.assertEqual(
-                dispatch.dispatch_deepseek("task", author="codex", task_kind="code", task_id="deepseek-test", terminal=False),
+                dispatch.dispatch_deepseek("task", author="codex", task_kind="code", task_profile="development", task_id="deepseek-test", terminal=False),
                 "ok",
             )
         summary = budget.summarize()
@@ -205,9 +228,9 @@ class BudgetDispatchIntegrationTests(unittest.TestCase):
         with patch.object(reviews, "validate_cli_dispatch", return_value=(team, {}, [], meta)), \
              patch.object(reviews, "_spawn_job", return_value=("job-1", None)) as spawn, \
              patch.object(reviews, "_attach_artifacts", side_effect=lambda row, key: row):
-            result = reviews.start_job("cli", member="claude", prompt="task", reviewer="deepseek", task_kind="code")
+            result = reviews.start_job("cli", member="claude", prompt="task", reviewer="deepseek", task_kind="code", task_profile="development")
             self.assertEqual(result["job_id"], "job-1")
-            blocked = reviews.start_job("cli", member="codex", prompt="task", reviewer="deepseek", task_kind="code")
+            blocked = reviews.start_job("cli", member="codex", prompt="task", reviewer="deepseek", task_kind="code", task_profile="development")
         self.assertIn("预算超限", blocked["error"])
         self.assertEqual(spawn.call_count, 1)
         summary = budget.summarize()
@@ -236,7 +259,7 @@ if __name__ == "__main__":
 
 class LedgerAttributionTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self)
+        patch_unpaused_team(self, headless=True)
 
     def test_external_attempt_id_records_one_attempt(self):
         team = _team_with_budget(daily_calls=5)
@@ -248,7 +271,7 @@ class LedgerAttributionTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/claude"), \
              patch.object(dispatch.subprocess, "run", return_value=Mock(returncode=0, stdout="ok")):
             result = dispatch.dispatch_cli(
-                "claude", "task", reviewer="deepseek", task_kind="code", _budget_attempt_id=attempt_id, terminal=False,
+                "claude", "task", reviewer="deepseek", task_kind="code", task_profile="development", _budget_attempt_id=attempt_id, terminal=False,
             )
         self.assertEqual(result, "ok")
         summary = budget.summarize()
@@ -325,11 +348,11 @@ class LedgerAttributionTests(unittest.TestCase):
                  patch.object(dispatch, "resolve_bin", return_value="/fake/claude"), \
                  patch.object(dispatch.subprocess, "run", side_effect=fake_run):
                 first = dispatch.dispatch_cli(
-                    "claude", "first", cwd=str(project), reviewer="deepseek", task_kind="code",
+                    "claude", "first", cwd=str(project), reviewer="deepseek", task_kind="code", task_profile="development",
                     main_cli="codex", main_session_id="usage-main", terminal=False,
                 )
                 second = dispatch.dispatch_cli(
-                    "claude", "second", cwd=str(project), reviewer="deepseek", task_kind="code",
+                    "claude", "second", cwd=str(project), reviewer="deepseek", task_kind="code", task_profile="development",
                     main_cli="codex", main_session_id="usage-main", terminal=False,
                 )
         self.assertEqual(first, "ok")

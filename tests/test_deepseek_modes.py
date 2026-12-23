@@ -28,7 +28,7 @@ def _final(text: str = "OK") -> str:
     return json.dumps({"type": "final", "reason": {"kind": "completed"}, "text": text})
 
 
-class DeepSeekModeConfigAndCommandTests(unittest.TestCase):
+class DshModeConfigAndCommandTests(unittest.TestCase):
     def setUp(self) -> None:
         patch_unpaused_team(self)
 
@@ -44,13 +44,13 @@ class DeepSeekModeConfigAndCommandTests(unittest.TestCase):
         self.assertIn("workspace-write", team["members"]["deepseek"]["channel"])
 
     def test_build_command_defaults_read_only_and_never_adds_directory(self) -> None:
-        default_cmd, default_meta = dispatch.build_deepseek_command("/fake/ds", task_kind="code")
+        default_cmd, default_meta = dispatch.build_deepseek_command("/fake/ds", task_kind="code", task_profile="development")
         self.assertEqual(default_cmd[default_cmd.index("--permission-mode") + 1], "read-only")
         self.assertEqual(default_meta["permission_mode"], "read-only")
         self.assertNotIn("--add-dir", default_cmd)
 
         rw_cmd, rw_meta = dispatch.build_deepseek_command(
-            "/fake/deepseek", task_kind="script", permission_mode="workspace-write"
+            "/fake/deepseek", task_kind="script", task_profile="script", permission_mode="workspace-write"
         )
         self.assertEqual(rw_cmd[rw_cmd.index("--permission-mode") + 1], "workspace-write")
         self.assertEqual(rw_meta["permission_mode"], "workspace-write")
@@ -62,9 +62,9 @@ class DeepSeekModeConfigAndCommandTests(unittest.TestCase):
             dispatch.build_deepseek_command("/fake/deepseek", permission_mode="danger-full-access")
 
 
-class DeepSeekHeadlessSessionTests(unittest.TestCase):
+class DshHeadlessSessionTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self)
+        patch_unpaused_team(self, headless=True)
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.cwd = str(Path(workspace.name).resolve())
@@ -87,11 +87,11 @@ class DeepSeekHeadlessSessionTests(unittest.TestCase):
         ])), "")
 
     def _dispatch(self, worker="deepseek_ro", **kwargs):
-        options = dict(cwd=self.cwd, task_id="headless", task_kind="research", terminal=False, **kwargs)
+        options = dict(cwd=self.cwd, task_id="headless", task_kind="research", task_profile="research", terminal=False, **kwargs)
         if worker == "deepseek":
             return dispatch.dispatch_deepseek("检查", **options)
         if worker == "deepseek_rw":
-            options.update(task_kind="code", reviewer="xiaolongbao")
+            options.update(task_kind="code", task_profile="development", reviewer="xiaolongbao")
         return dispatch.dispatch_cli(worker, "检查", **options)
 
     def test_both_entry_points_and_permissions_resume_then_replace_across_mains(self):
@@ -179,9 +179,9 @@ class DeepSeekHeadlessSessionTests(unittest.TestCase):
         self.assertEqual(sessions.get_task_session("headless")["session_id"], "session-old")
 
 
-class DeepSeekSyncModeTests(unittest.TestCase):
+class DshSyncModeTests(unittest.TestCase):
     def setUp(self) -> None:
-        patch_unpaused_team(self)
+        patch_unpaused_team(self, headless=True)
         env_patch = patch.dict(os.environ, {"COWORK_ACTIVE_PM": "claude"})
         env_patch.start()
         self.addCleanup(env_patch.stop)
@@ -192,7 +192,7 @@ class DeepSeekSyncModeTests(unittest.TestCase):
              patch.object(dispatch.subprocess, "run", return_value=Mock(
                  returncode=0, stdout=_final(), stderr=""
              )) as run:
-            result = dispatch.dispatch_cli(member, prompt, terminal=False, **kwargs)
+            result = dispatch.dispatch_cli(member, prompt, task_profile="development", terminal=False, **kwargs)
         return result, quota_check, resolve, run
 
     def test_existing_dispatch_deepseek_remains_read_only_without_escalation(self) -> None:
@@ -204,7 +204,7 @@ class DeepSeekSyncModeTests(unittest.TestCase):
                      returncode=0, stdout=_final(), stderr=""
                  )) as run:
                 self.assertEqual(
-                    dispatch.dispatch_deepseek("review task", author=author, task_kind=kind, terminal=False), "OK"
+                    dispatch.dispatch_deepseek("review task", author=author, task_kind=kind, task_profile="research", terminal=False), "OK"
                 )
                 cmd = run.call_args.args[0]
                 self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "read-only")
@@ -249,7 +249,7 @@ class DeepSeekSyncModeTests(unittest.TestCase):
                  patch.object(dispatch, "resolve_bin") as resolve, \
                  patch.object(dispatch.subprocess, "run") as run:
                 result = dispatch.dispatch_cli(
-                    "deepseek_rw", "task", task_kind=kind, reviewer="codex"
+                    "deepseek_rw", "task", task_kind=kind, task_profile="research", reviewer="codex"
                 )
                 self.assertIn("[ERROR]", result)
                 self.assertIn("workspace-write", result)
@@ -271,7 +271,7 @@ class DeepSeekSyncModeTests(unittest.TestCase):
                  patch.object(dispatch.quota, "check_available") as quota_check, \
                  patch.object(dispatch, "resolve_bin") as resolve, \
                  patch.object(dispatch.subprocess, "run") as run:
-                result = dispatch.dispatch_cli("deepseek_rw", "task", **kwargs)
+                result = dispatch.dispatch_cli("deepseek_rw", "task", task_profile="development", **kwargs)
                 self.assertIn("[ERROR]", result)
                 self.assertIn(needle, result)
                 quota_check.assert_not_called()
@@ -297,7 +297,7 @@ class DeepSeekSyncModeTests(unittest.TestCase):
                      patch.object(dispatch, "resolve_bin") as resolve, \
                      patch.object(dispatch.subprocess, "run") as run:
                     result = dispatch.dispatch_cli(
-                        "deepseek_rw", "task", task_kind="code", reviewer="codex",
+                        "deepseek_rw", "task", task_kind="code", task_profile="development", reviewer="codex",
                         fallback_reason="quota_exhausted", fallback_evidence=str(evidence),
                     )
                     self.assertIn("PM self-CLI dispatch is blocked", result)
@@ -309,14 +309,14 @@ class DeepSeekSyncModeTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin") as resolve, \
              patch.object(dispatch.subprocess, "run") as run:
             result = dispatch.dispatch_cli(
-                "deepseek_rw", "task", task_kind="code", reviewer="codex"
+                "deepseek_rw", "task", task_kind="code", task_profile="development", reviewer="codex"
             )
             self.assertIn("冷却拦截", result)
             resolve.assert_not_called()
             run.assert_not_called()
 
 
-class DeepSeekAsyncModeTests(unittest.TestCase):
+class DshAsyncModeTests(unittest.TestCase):
     def setUp(self) -> None:
         patch_unpaused_team(self)
         env_patch = patch.dict(os.environ, {"COWORK_ACTIVE_PM": "claude"})
@@ -330,11 +330,11 @@ class DeepSeekAsyncModeTests(unittest.TestCase):
              patch.object(reviews, "_ps", return_value="start"), \
              patch.object(reviews.subprocess, "Popen", return_value=Mock(pid=4321)) as popen:
             started_rw = reviews.start_job(
-                "cli", member="deepseek_rw", prompt="implement", task_kind="code",
+                "cli", member="deepseek_rw", prompt="implement", task_kind="code", task_profile="development",
                 reviewer="codex", timeout_sec=60,
             )
             started_ro = reviews.start_job(
-                "cli", member="deepseek_ro", prompt="review", task_kind="doc_review",
+                "cli", member="deepseek_ro", prompt="review", task_kind="doc_review", task_profile="doc_review",
                 timeout_sec=60,
             )
         self.assertIn("job_id", started_rw)
@@ -372,7 +372,7 @@ class DeepSeekAsyncModeTests(unittest.TestCase):
                  patch.object(reviews, "STATE_DIR", Path(tmp)), \
                  patch.object(reviews.quota, "check_available"), \
                  patch.object(reviews.subprocess, "Popen") as popen:
-                result = reviews.start_job(*kind_args, **request)
+                result = reviews.start_job(*kind_args, task_profile="development", **request)
                 self.assertIn("error", result)
                 self.assertIn(needle, result["error"])
                 popen.assert_not_called()

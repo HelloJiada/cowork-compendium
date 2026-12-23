@@ -1,6 +1,8 @@
 <svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="96" height="76" viewBox="0 0 96 76" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g id="&#231;&#186;&#191;&#230;&#143;&#143; / &#229;&#164;&#167;&#232;&#177;&#134;&#229;&#140;&#133;">
-<path id="Vector" d="M12 48C12 29 28 18 46 18C68 18 82 33 82 49C82 72 12 73 12 48Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#495255"/>
-<path id="Vector_2" d="M17 47C17 35 30 24 41 24M19 53C25 59.6667 35.3333 62.6667 50 62M55 62C69.6667 60 77 55 77 47M26 51L28 56M31 52L33 57M36 54L37 58M49 38C38 34 44 23 53 28C64 34 57 46 50 43C47.3333 41.6667 47 40 49 38ZM49 38C53 38 54.3333 36.6667 53 34M34 13C31.3333 10.3333 31.6667 7.66667 35 5M43 12C40.3333 9.33333 40.6667 6.33333 44 3M52 13C49.3333 10.3333 49.6667 8 53 6M8 60L19 65M12 65L26 69M24 71L31 72M66 69L84 61M77 69L88 64" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#495255"/>
+<g stroke="#3d464d" stroke-linecap="round" stroke-linejoin="round">
+<path d="M24 62C33 44 40 16 48 16C56 16 63 44 72 62" stroke-width="2.2"/>
+<path d="M31 54C39 47 57 47 65 54" stroke-width="1.8"/>
+<circle cx="48" cy="31" r="4" stroke-width="1.6"/>
+<path d="M18 62H78" stroke-width="1.4" stroke-dasharray="3 4"/>
 </g>
 </svg>

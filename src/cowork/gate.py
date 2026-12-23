@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import load_team, resolve_active_pm, resolve_main_cli, resolve_member_id
-from .taxonomy import TaskGroup, TaskKind, known_kinds
+from .taxonomy import TaskGroup, known_kinds
 from . import budget
 
 logger = logging.getLogger("cowork.gate")
@@ -36,10 +36,10 @@ def __getattr__(name: str):
     raise AttributeError(name)
 
 
-WEB_CHANNELS = frozenset({"gemini_web", "google_flow", "chatgpt_web"})
-VISUAL_CHANNELS = frozenset({"google_flow", "chatgpt_web"})
-ALL_DISPATCH_CHANNELS = sorted(WEB_CHANNELS | {"local_cli", "local_qwen_image"})
-PLATFORMS = ("generic",)
+WEB_CHANNELS = frozenset({"google_flow", "chatgpt_web"})
+VISUAL_CHANNELS = WEB_CHANNELS
+ALL_DISPATCH_CHANNELS = sorted(WEB_CHANNELS | {"local_cli"})
+PLATFORMS = ("generic", "toutiao", "xiaohongshu")
 FALLBACK_REASONS = ("quota_exhausted", "web_unavailable", "auth_or_captcha")
 
 
@@ -68,18 +68,6 @@ def nonempty(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def pool_evidence(path: str | Path | None, pool: str) -> bool:
-    data = json_evidence(path)
-    return (
-        data is not None
-        and data.get("pool") == pool
-        and data.get("status") in ("exhausted", "unavailable")
-        and nonempty(data.get("checked_at"))
-        and nonempty(data.get("evidence"))
-        and evidence(data.get("evidence"))
-    )
-
-
 def web_receipt(
     path: str | Path | None,
     author_family: str,
@@ -92,10 +80,7 @@ def web_receipt(
 
 
 def _valid_receipt(data, author_family, task_kind, expected_task_id, expected_frozen_file) -> bool:
-    allowed = VISUAL_CHANNELS if task_kind == TaskKind.VIDEO.value else VISUAL_CHANNELS | {"local_qwen_image"}
-    if task_kind in get_kinds(TaskGroup.TEXT.value):
-        allowed = {"gemini_web"}
-    if data is None:
+    if data is None or (task_kind is not None and task_kind not in get_kinds(TaskGroup.WEB_FIRST.value)):
         return False
     if not (
         nonempty(data.get("task_id"))
@@ -103,7 +88,8 @@ def _valid_receipt(data, author_family, task_kind, expected_task_id, expected_fr
         and nonempty(data.get("evidence_file"))
         and isinstance(data.get("frozen_sha256"), str)
         and re.fullmatch(r"[0-9a-fA-F]{64}", data["frozen_sha256"]) is not None
-        and data.get("channel") in allowed
+        and nonempty(data.get("channel"))
+        and data["channel"] in VISUAL_CHANNELS
         and nonempty(data.get("author_family"))
         and data["author_family"].strip().lower() == author_family
     ):
@@ -158,7 +144,7 @@ def _check_role(author, reviewer, pm, fallback_reason, fallback_evidence, team, 
     except ValueError as exc:
         raise ValueError("author, reviewer and PM must be known members") from exc
     if fallback_reason == "auth_or_captcha":
-        raise ValueError("authentication or captcha prohibits fallback or pool switching")
+        raise ValueError("authentication or captcha prohibits fallback")
     if active_pm not in members:
         raise ValueError("author, reviewer and PM must be known members")
     direct = team["policies"].get("pm_direct_author_by_main_cli", {}).get(entry)
@@ -179,6 +165,37 @@ def _check_role(author, reviewer, pm, fallback_reason, fallback_evidence, team, 
     if allowed is not None and members[reviewer]["family"] not in allowed:
         raise ValueError(f"reviewer family not allowed for {author}")
     return {"ok": True, "author": author, "reviewer": reviewer, "pm": active_pm}
+
+
+def check_skip_member(
+    member: str,
+    team: dict[str, Any] | None = None,
+    *,
+    quota_path: str | Path | None = None,
+    now: Any = None,
+) -> dict[str, Any]:
+    """Allow skipping/not scheduling a member ONLY when paused or in active cooldown."""
+    from . import quota as _quota
+
+    resolved_team = load_team() if team is None else team
+    canonical = resolve_member_id(member, resolved_team)
+    policies = resolved_team.get("policies") or {}
+    allowed_states = tuple(policies.get("skip_member_only_when") or ("paused", "cooldown"))
+    path_arg = Path(quota_path) if quota_path is not None else None
+    avail = _quota.member_availability(resolved_team, path=path_arg, now=now).get(canonical)
+    state = (avail or {}).get("state") or "available"
+    if state not in allowed_states:
+        raise ValueError(
+            f"成员 {canonical} 未停用且未耗尽额度（当前状态：{state}），"
+            "禁止跳过调度；出现工具/超时/脚本问题须先定位并修复"
+        )
+    return {
+        "ok": True,
+        "member": canonical,
+        "state": state,
+        "available_at": (avail or {}).get("available_at"),
+        "reason": (avail or {}).get("reason"),
+    }
 
 
 def check_dispatch(
@@ -213,28 +230,13 @@ def check_dispatch(
         raise ValueError("context file must be a nonempty regular non-symlink file")
 
     if fallback_reason == "auth_or_captcha":
-        raise ValueError("authentication or captcha prohibits fallback or pool switching")
+        raise ValueError("authentication or captcha prohibits fallback")
 
-    if task_kind in get_kinds(TaskGroup.TEXT.value):
-        if channel not in {"gemini_web", "local_cli"}:
-            raise ValueError("text tasks require gemini_web or local_cli")
-        return {"ok": True}
-    if task_kind in get_kinds(TaskGroup.CODE.value):
-        if channel != "local_cli":
-            raise ValueError("unsupported code channel")
-        return {"ok": True}
-    if channel in VISUAL_CHANNELS:
-        return {"ok": True}
-    if task_kind == TaskKind.VIDEO.value:
-        raise ValueError("video does not permit fallback")
-    if task_kind == TaskKind.IMAGE.value and channel != "local_qwen_image":
-        raise ValueError("image fallback requires local_qwen_image")
-    if fallback_reason not in ("quota_exhausted", "web_unavailable"):
-        raise ValueError("fallback reason required")
-    if not pool_evidence(google_flow_evidence, "google_flow") or not pool_evidence(
-        chatgpt_web_evidence, "chatgpt_web"
-    ):
-        raise ValueError("valid Google Flow and ChatGPT Web JSON evidence required before Qwen")
+    if task_kind in get_kinds(TaskGroup.WEB_FIRST.value):
+        if channel not in VISUAL_CHANNELS or fallback_reason is not None:
+            raise ValueError(f"{task_kind} requires google_flow or chatgpt_web and does not permit fallback")
+    elif channel != "local_cli":
+        raise ValueError("text and code tasks require local_cli")
     return {"ok": True}
 
 
@@ -252,7 +254,7 @@ def check_review(
     chatgpt_web_evidence: str | Path | None = None,
 ) -> dict[str, Any]:
     if fallback_reason == "auth_or_captcha":
-        raise ValueError("authentication or captcha prohibits fallback or pool switching")
+        raise ValueError("authentication or captcha prohibits fallback")
     if platform not in PLATFORMS:
         raise ValueError(f"unsupported platform: {platform}")
     if task_kind not in get_kinds():
@@ -264,14 +266,11 @@ def check_review(
     if author == reviewer:
         raise ValueError("same-family review forbidden")
     if task_kind in get_kinds(TaskGroup.WEB_FIRST.value):
+        if fallback_reason is not None:
+            raise ValueError(f"{task_kind} does not permit fallback")
         receipt = json_evidence(web_receipt_path)
         if not _valid_receipt(receipt, author, task_kind, expected_task_id, expected_frozen_file):
             raise ValueError("Web-first review requires a valid Web JSON receipt matching the author")
-        if task_kind == TaskKind.IMAGE.value and receipt["channel"] == "local_qwen_image":
-            if not pool_evidence(google_flow_evidence, "google_flow") or not pool_evidence(
-                chatgpt_web_evidence, "chatgpt_web"
-            ):
-                raise ValueError("valid Google Flow and ChatGPT Web JSON evidence required before Qwen")
     return {"ok": True}
 
 
@@ -306,10 +305,12 @@ def _check_delivery_impl(
     author, reviewer = result["author"], result["reviewer"]
     files = (
         ("brief", Path(task_dir) / "brief.md"),
-        ("thread", Path(task_dir) / "thread.md"),
         ("author log", Path(author_log)),
         ("review file", Path(review_file)),
     )
+    thread = Path(task_dir) / "thread.md"
+    if thread.is_symlink() or thread.exists():
+        files += (("thread", thread),)
     for label, path in files:
         if not evidence(path):
             raise ValueError(label + " must be a nonempty regular non-symlink file")
@@ -321,11 +322,7 @@ def _check_delivery_impl(
         error_prefix = b"[ERROR]"
         if review.readline(len(error_prefix)) == error_prefix:
             raise ValueError("review file appears to be an error log, not a review")
-    if task_kind in get_kinds(TaskGroup.CODE.value) and author == "gemini_web":
-        raise ValueError("gemini_web cannot author code tasks")
     if task_kind in get_kinds(TaskGroup.WEB_FIRST.value):
-        if author == "gemini_web":
-            raise ValueError("gemini_web cannot author image or video tasks")
         check_review(
             task_kind=task_kind,
             platform=platform,

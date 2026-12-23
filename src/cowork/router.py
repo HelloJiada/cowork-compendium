@@ -1,12 +1,8 @@
-"""Evidence-based route recommendation and escalation ladder.
-
-Combines the code capability table with usage/acceptance history in the ledger.
-Cold start keeps the configured preset; only measured acceptance outcomes may
-move the effort one step down (stable acceptance) or up (failed without pass).
-"""
+"""Read-only route diagnostics and task-level cost and acceptance reports."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from . import budget
@@ -71,9 +67,15 @@ def quality_matrix(
             target_member = resolve_member_id(member, data)
         except ValueError:
             target_member = member
-    snapshot = budget.ledger_snapshot(day)
+    return _quality_rows(budget.ledger_snapshot(day), target_member, task_kind)
+
+
+def _quality_rows(snapshot, target_member=None, task_kind=None, *, by_effort=True):
+    def group(row):
+        effort = (row.get("effective_effort") or "") if by_effort else ""
+        return row.get("member"), row.get("task_kind"), effort
+
     rows: dict[tuple[Any, Any, str], dict[str, Any]] = {}
-    attempt_meta: dict[str, dict[str, Any]] = {}
 
     def ensure(key: tuple[Any, Any, str]) -> dict[str, Any]:
         if key not in rows:
@@ -93,11 +95,7 @@ def quality_matrix(
     for attempt in snapshot["attempts"]:
         if attempt.get("cached"):
             continue
-        attempt_id = attempt.get("attempt_id")
-        if isinstance(attempt_id, str):
-            attempt_meta[attempt_id] = attempt
-        key = (attempt.get("member"), attempt.get("task_kind"), attempt.get("effective_effort") or "")
-        row = ensure(key)
+        row = ensure(group(attempt))
         row["attempts"] += 1
         outcome = attempt.get("outcome") or "unknown"
         if outcome == "ok":
@@ -107,22 +105,8 @@ def quality_matrix(
         elif outcome in ("error", "failed", "spawn_error"):
             row["error"] += 1
 
-    seen = set()
-    for acceptance in snapshot["acceptances"]:
-        aid = acceptance.get("source_attempt_id")
-        source = attempt_meta.get(aid)
-        if not source or aid in seen:
-            continue
-        if any(acceptance.get(k) is not None and acceptance[k] != source.get(k)
-               for k in ("member", "task_kind", "task_id")):
-            continue
-        if source.get("outcome") in ("running", "stopped", "timeout"):
-            continue
-        if acceptance.get("outcome") == "passed" and source.get("outcome") != "ok":
-            continue
-        seen.add(aid)
-        key = (source.get("member"), source.get("task_kind"), source.get("effective_effort") or "")
-        row = ensure(key)
+    for source, acceptance in _decisions(snapshot):
+        row = ensure(group(source))
         if acceptance.get("outcome") == "passed":
             row["acceptance_passed"] += 1
         elif acceptance.get("outcome") == "failed":
@@ -136,11 +120,13 @@ def quality_matrix(
             continue
         if task_kind is not None and row["task_kind"] != task_kind:
             continue
+        if not by_effort:
+            del row["effective_effort"]
         result.append(row)
     result.sort(key=lambda row: (
         str(row["member"]),
         str(row["task_kind"]),
-        effort_rank(row["effective_effort"]) if row["effective_effort"] in EFFORT_ORDER else 99,
+        effort_rank(row["effective_effort"]) if row.get("effective_effort") in EFFORT_ORDER else 99,
     ))
     return result
 
@@ -151,7 +137,7 @@ def recommend_route(
     task_kind: str = "",
     *,
     explicit_effort: str | None = None,
-    allow_adaptive: bool = True,
+    allow_adaptive: bool = False,
 ) -> dict[str, Any]:
     data = team or load_team()
     canonical, cli = _member_config(data, member)
@@ -177,28 +163,7 @@ def recommend_route(
             reason = f"clamped:{clamped_from}->{effort}"
 
     history = quality_matrix(data, member=canonical, task_kind=task_kind)
-    # Fiction prose has a fixed default reasoning policy, independent of acceptance history.
-    if canonical == "xiaolongbao" and task_kind == "novel_writing":
-        allow_adaptive = False
-    if allow_adaptive and explicit_effort is None and effort in ladder:
-        stats = next((row for row in history if row["effective_effort"] == effort), None)
-        if stats is not None:
-            index = ladder.index(effort)
-            if (
-                stats["acceptance_failed"] > 0
-                and stats["acceptance_passed"] == 0
-                and index + 1 < len(ladder)
-            ):
-                effort = ladder[index + 1]
-                reason = "escalated: acceptance_failed_without_pass"
-            elif (
-                stats["acceptance_failed"] == 0
-                and stats["acceptance_passed"] >= 3
-                and index > 0
-            ):
-                effort = ladder[index - 1]
-                reason = "downshifted: stable_acceptance"
-
+    # allow_adaptive is retained for callers. History never changes the preset.
     index = ladder.index(effort) if effort in ladder else -1
     next_effort = ladder[index + 1] if 0 <= index < len(ladder) - 1 else None
     return {
@@ -212,4 +177,99 @@ def recommend_route(
         "next_effort": next_effort,
         "reason": reason,
         "history": history,
+    }
+
+
+def _decisions(snapshot):
+    """Only count a decision once, against its matching execution."""
+    attempt_meta = {a["attempt_id"]: a for a in snapshot["attempts"]
+                    if a.get("attempt_id") and not a.get("cached")}
+    seen = set()
+    for acceptance in snapshot["acceptances"]:
+        aid = acceptance.get("source_attempt_id")
+        source = attempt_meta.get(aid)
+        if not source or aid in seen or acceptance.get("outcome") not in ("passed", "failed"):
+            continue
+        if (
+            acceptance.get("outcome") == "failed"
+            and budget.infer_attempt_role(source) == "reviewer"
+        ):
+            # Reviewer audits finding bugs must never penalize the author's route.
+            continue
+        if any(acceptance.get(k) is not None and acceptance[k] != source.get(k)
+               for k in ("member", "task_kind", "task_id")):
+            continue
+        if source.get("outcome") in ("running", "stopped", "timeout"):
+            continue
+        if acceptance.get("outcome") == "passed" and source.get("outcome") != "ok":
+            continue
+        seen.add(aid)
+        yield source, acceptance
+
+
+def cost_efficiency_report(
+    day: str | None = None,
+    snapshot: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Count all scoped calls, including review and rework, per delivered goal."""
+    if snapshot is None:
+        scoped_snapshot = budget.ledger_snapshot(day)
+    elif day is None:
+        scoped_snapshot = snapshot
+    else:
+        raw_attempts = snapshot.get("attempts") if isinstance(snapshot, Mapping) else None
+        raw_acceptances = snapshot.get("acceptances") if isinstance(snapshot, Mapping) else None
+        scoped_snapshot = {
+            "attempts": [
+                row for row in (raw_attempts if isinstance(raw_attempts, list) else [])
+                if isinstance(row, Mapping) and row.get("day") == day
+            ],
+            "acceptances": [
+                event for event in (raw_acceptances if isinstance(raw_acceptances, list) else [])
+                if isinstance(event, Mapping) and event.get("day") == day
+            ],
+        }
+    attempts = scoped_snapshot.get("attempts") if isinstance(scoped_snapshot, Mapping) else []
+    acceptances = scoped_snapshot.get("acceptances") if isinstance(scoped_snapshot, Mapping) else []
+    calls = [a for a in (attempts if isinstance(attempts, list) else [])
+             if a.get("task_id") and not a.get("cached")]
+    scoped = {"attempts": calls, "acceptances": acceptances if isinstance(acceptances, list) else []}
+    tasks = {a["task_id"] for a in calls}
+    passed, failed = set(), set()
+    rework = 0
+    for attempt, decision in _decisions(scoped):
+        if decision["outcome"] == "passed":
+            passed.add(attempt["task_id"])
+        else:
+            failed.add(attempt["task_id"])
+            rework += 1
+
+    def total(field):
+        return sum(a.get(field) or 0 for a in calls)
+
+    first = len(passed - failed)
+    inputs = total("input_tokens")
+    cached = total("cached_input_tokens")
+    net = total("uncached_input_tokens")
+    return {
+        "ok": True,
+        "day": day,
+        "total_tasks": len(tasks),
+        "passed_tasks": len(passed),
+        "first_pass_tasks": first,
+        "first_pass_rate": round(first / len(passed), 4) if passed else 0,
+        "avg_rework_rounds": round(rework / len(tasks), 4) if tasks else 0,
+        "total_calls": len(calls),
+        "estimated_calls": sum(bool(a.get("estimated")) for a in calls),
+        "incomplete_input_calls": sum(
+            (a.get("input_tokens") or 0) != (a.get("cached_input_tokens") or 0) + (a.get("uncached_input_tokens") or 0)
+            for a in calls
+        ),
+        "total_input_tokens": inputs,
+        "total_uncached_input_tokens": net,
+        "total_cached_input_tokens": cached,
+        "total_output_tokens": total("output_tokens"),
+        "avg_uncached_input_per_passed_task": round(net / len(passed), 2) if passed else 0,
+        "cache_hit_ratio": round(cached / inputs, 4) if inputs else 0,
+        "quality_matrix": _quality_rows(scoped, by_effort=False),
     }

@@ -1,4 +1,4 @@
-"""Thin stdio/HTTP MCP Server delegating all logic to cowork.dispatch, gate, reviews, and locks."""
+"""Thin stdio/HTTP MCP Server delegating all logic to cowork.dispatch, gate, reviews, and monitor."""
 
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ import urllib.error
 import urllib.request
 from typing import Any, Literal
 
+from . import dashboard
 from . import cli as _cli
 from . import budget as _budget
 from . import dispatch as _dispatch
 from . import gate as _gate
-from . import locks as _locks
-from . import novel_gate as _novel_gate
+from . import monitor as _monitor
 from . import quota as _quota
 from . import reviews as _reviews
 from . import router as _router
@@ -39,6 +39,7 @@ logging.basicConfig(
 )
 
 mcp = _MCPServer("cowork-bridge")
+dashboard.register_routes(mcp)
 
 _READ_ONLY = ToolAnnotations(
     readOnlyHint=True,
@@ -64,14 +65,28 @@ def budget_status(day: str | None = None) -> dict:
 
 
 @mcp.tool(annotations=_READ_ONLY)
+def monitor_runs(active_only: bool = False, limit: int = 20) -> dict:
+    """只读查看活跃与最近派单实时监控（真实 token/缓存率、最新进度与一键接管命令）。"""
+    try:
+        runs = _monitor.list_runs(active_only=active_only, limit=limit)
+        return {
+            "ok": True,
+            "runs": runs,
+            "text": _monitor.format_runs(runs),
+        }
+    except _ERRORS as exc:
+        return {"ok": False, "reason": str(exc)}
+
+
+@mcp.tool(annotations=_READ_ONLY)
 def recommend_route(member: str, task_kind: str, explicit_effort: str | None = None) -> dict:
-    """基于模型能力表与验收历史推荐思考档、升级阶梯与理由（只读）。"""
+    """按模型能力和配置推荐思考档，验收历史仅供只读诊断。"""
     return _control(_router.recommend_route, member=member, task_kind=task_kind, explicit_effort=explicit_effort)
 
 
 @mcp.tool(annotations=_NON_DESTRUCTIVE)
 async def dispatch_cli(
-    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "xiaolongbao"],
+    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "xiaolongbao", "xiaohanbao", "grok_ro", "grok_rw"],
     prompt: str,
     cwd: str = _dispatch.DEFAULT_CWD,
     timeout_sec: int | None = None,
@@ -86,9 +101,10 @@ async def dispatch_cli(
     chatgpt_web_evidence: str | None = None,
     add_dirs: list[str] | None = None,
     allowed_tools: list[str] | None = None,
+    attach_paths: list[str] | None = None,
     skip_standard_prompt: bool = False,
     allow_cache: bool = False,
-    terminal: bool = True,
+    terminal: bool = False,
     allow_self_cli: bool = False,
     max_return_chars: int | None = None,
     context_files: list[str] | None = None,
@@ -104,7 +120,7 @@ async def dispatch_cli(
     reasoning_insufficient: bool = False,
     same_hypothesis_failures: int = 0,
 ) -> str:
-    """[仅限短任务 <45s] 同步派单给本机白名单 CLI（含 claude/codex_ro/codex_rw/deepseek_ro/deepseek_rw/antigravity/xiaolongbao；支持 context_files/include_diff 自动 0-token 切片打包）。deepseek_ro 恒只读；deepseek_rw 仅 code/script 明确实施任务且通过真实 deepseek 身份、跨家族 reviewer、PM 与配额门禁后才用 workspace-write，且不追加目录。长耗时或 medium/high 深度思考请改用 start_cli_job + read_job，避免触发客户端 60s 超时。传 main_cli + main_session_id 时按项目绑定并续接 worker 会话（codex/claude/pi/agy 原生 resume）；不设最短超时强抬，超时由调用方按需显式传 timeout_sec；fresh_session=true 显式新建会话，同一 task_id 严格续接，续接失败时保留原任务会话；新 task_id 默认新建。上下文 token 用于观测，压缩由支持该功能的 CLI 管理。小笼包派单必须传 task_id。非 PM 成员可按 task_profile 选任务，difficulty 设深度、risk 设下限（low/medium/high/xhigh/max）；仅 Claude 可开启 long_context，自动最高 high，xhigh/max 请用户在主会话手选；same_hypothesis_failures=1 且 reasoning_insufficient=true 升一级，same_hypothesis_failures 达 2 阻断，不自动重试。"""
+    """[仅限短任务 <45s] 默认走原生非交互流（terminal=False，真只读沙箱 + 真实 usage 与 monitor 事件；需可见终端时显式 terminal=True）同步派单给本机白名单 CLI（含 claude/codex_ro/codex_rw/deepseek_ro/deepseek_rw/antigravity/xiaolongbao/xiaohanbao/grok_ro/grok_rw；支持 context_files/include_diff 自动 0-token 切片打包）。deepseek_ro 恒只读；deepseek_rw 仅 code/script 明确实施任务且通过真实 deepseek 身份、跨家族 reviewer、PM 与配额门禁后才用 workspace-write，且不追加目录。AWS Quick（quick）仅支持原生非交互流（terminal=False），通过远端 conversation_id 续接；attach_paths 仅 xiaohanbao 支持，单文件直传、目录自动过滤敏感文件并安全打包 .zip 静默上传。Grok（grok）固定 grok-3 / medium，grok_ro 恒只读沙箱，grok_rw 工作区可写沙箱，通过 --resume <session_id> 续接；严禁传 --reasoning-effort/--effort。长耗时或 medium/high 深度思考请改用 start_cli_job + read_job，避免触发客户端 60s 超时。传 main_cli + main_session_id 时按项目绑定并续接 worker 会话（codex/claude/pi/agy/quick/grok 原生 resume）；不设最短超时强抬，超时由调用方按需显式传 timeout_sec；fresh_session=true 显式新建会话，同一 task_id 严格续接，续接失败时保留原任务会话；新 task_id 默认新建。上下文 token 用于观测，压缩由支持该功能的 CLI 管理。Gemini Pi派单必须传 task_id。非 PM 成员可按 task_profile 选任务，difficulty 设深度、risk 设下限（low/medium/high/xhigh/max）；仅 Claude 可开启 long_context，自动最高 high，xhigh/max 请用户在主会话手选；same_hypothesis_failures=1 且 reasoning_insufficient=true 升一级，same_hypothesis_failures 达 2 阻断，不自动重试。"""
     return await asyncio.to_thread(
         _dispatch.dispatch_cli,
         member,
@@ -125,6 +141,7 @@ async def dispatch_cli(
         chatgpt_web_evidence=chatgpt_web_evidence,
         add_dirs=add_dirs,
         allowed_tools=allowed_tools,
+        attach_paths=attach_paths,
         skip_standard_prompt=skip_standard_prompt,
         allow_cache=allow_cache,
         terminal=terminal,
@@ -141,7 +158,7 @@ async def dispatch_cli(
 
 @mcp.tool(annotations=_NON_DESTRUCTIVE)
 async def start_cli_job(
-    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "xiaolongbao"],
+    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "xiaolongbao", "xiaohanbao", "grok_ro", "grok_rw"],
     prompt: str,
     cwd: str = _dispatch.DEFAULT_CWD,
     timeout_sec: int | None = None,
@@ -156,9 +173,10 @@ async def start_cli_job(
     chatgpt_web_evidence: str | None = None,
     add_dirs: list[str] | None = None,
     allowed_tools: list[str] | None = None,
+    attach_paths: list[str] | None = None,
     skip_standard_prompt: bool = False,
     allow_cache: bool = False,
-    terminal: bool = True,
+    terminal: bool = False,
     allow_self_cli: bool = False,
     context_files: list[str] | None = None,
     include_diff: bool = False,
@@ -173,7 +191,7 @@ async def start_cli_job(
     reasoning_insufficient: bool = False,
     same_hypothesis_failures: int = 0,
 ) -> dict:
-    """异步派单给本机白名单 CLI（含 claude/codex_rw/codex_ro/deepseek_ro/deepseek_rw/antigravity/xiaolongbao），支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 job_id。deepseek_ro 恒只读；deepseek_rw 仅 code/script 明确实施任务且通过真实 deepseek 身份、跨家族 reviewer、PM 与配额门禁后才用 workspace-write，且不追加目录。传 main_cli + main_session_id 时按项目绑定并续接 worker 会话；fresh_session=true 显式新建会话，同一 task_id 严格续接，续接失败时保留原任务会话；新 task_id 默认新建。上下文 token 用于观测，压缩由支持该功能的 CLI 管理。小笼包派单必须传 task_id。非 PM 成员可按 task_profile 选任务，difficulty 设深度、risk 设下限（low/medium/high/xhigh/max）；仅 Claude 可开启 long_context，自动最高 high，xhigh/max 请用户在主会话手选；same_hypothesis_failures=1 且 reasoning_insufficient=true 升一级，same_hypothesis_failures 达 2 阻断，不自动重试。"""
+    """异步派单给本机白名单 CLI（含 claude/codex_rw/codex_ro/deepseek_ro/deepseek_rw/antigravity/xiaolongbao/xiaohanbao/grok_ro/grok_rw），默认走原生非交互流（terminal=False，真只读沙箱 + 真实 usage 与 monitor 事件；需可见终端时显式 terminal=True），支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 job_id。deepseek_ro 恒只读；deepseek_rw 仅 code/script 明确实施任务且通过真实 deepseek 身份、跨家族 reviewer、PM 与配额门禁后才用 workspace-write，且不追加目录。AWS Quick（quick）仅支持原生非交互流（terminal=False），通过远端 conversation_id 续接；attach_paths 仅 xiaohanbao 支持，单文件直传、目录自动过滤敏感文件并安全打包 .zip 静默上传。Grok（grok）固定 grok-3 / medium，grok_ro 恒只读沙箱，grok_rw 工作区可写沙箱，通过 --resume <session_id> 续接；严禁传 --reasoning-effort/--effort。传 main_cli + main_session_id 时按项目绑定并续接 worker 会话；fresh_session=true 显式新建会话，同一 task_id 严格续接，续接失败时保留原任务会话；新 task_id 默认新建。上下文 token 用于观测，压缩由支持该功能的 CLI 管理。Gemini Pi派单必须传 task_id。非 PM 成员可按 task_profile 选任务，difficulty 设深度、risk 设下限（low/medium/high/xhigh/max）；仅 Claude 可开启 long_context，自动最高 high，xhigh/max 请用户在主会话手选；same_hypothesis_failures=1 且 reasoning_insufficient=true 升一级，same_hypothesis_failures 达 2 阻断，不自动重试。"""
     return await asyncio.to_thread(
         _reviews.start_job,
         "cli",
@@ -195,6 +213,7 @@ async def start_cli_job(
         chatgpt_web_evidence=chatgpt_web_evidence,
         add_dirs=add_dirs,
         allowed_tools=allowed_tools,
+        attach_paths=attach_paths,
         skip_standard_prompt=skip_standard_prompt,
         allow_cache=allow_cache,
         terminal=terminal,
@@ -222,7 +241,7 @@ async def start_deepseek_job(
     channel_fallback_reason: str | None = None,
     chatgpt_web_evidence: str | None = None,
     skip_standard_prompt: bool = False,
-    terminal: bool = True,
+    terminal: bool = False,
     allow_cache: bool = False,
     fresh_session: bool = False,
     task_id: str | None = None,
@@ -235,7 +254,7 @@ async def start_deepseek_job(
     reasoning_insufficient: bool = False,
     same_hypothesis_failures: int = 0,
 ) -> dict:
-    """通过 ds deepseek 异步只读派单（始终 read-only，不提权），支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 job_id。除 research 外须传原作者 author；需要显式可写实施请改用 start_cli_job 的 deepseek_rw（仅 code/script 且过门禁、不追加目录）。"""
+    """通过 ds deepseek 异步只读派单（始终 read-only，不提权；默认原生非交互流 terminal=False，真实 usage 与 monitor 事件；需可见终端时显式 terminal=True），支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 job_id。除 research 外须传原作者 author；需要显式可写实施请改用 start_cli_job 的 deepseek_rw（仅 code/script 且过门禁、不追加目录）。"""
     return await asyncio.to_thread(
         _reviews.start_job,
         "deepseek",
@@ -327,7 +346,7 @@ async def dispatch_deepseek(
     channel_fallback_reason: str | None = None,
     chatgpt_web_evidence: str | None = None,
     skip_standard_prompt: bool = False,
-    terminal: bool = True,
+    terminal: bool = False,
     allow_cache: bool = False,
     fresh_session: bool = False,
     task_id: str | None = None,
@@ -341,7 +360,7 @@ async def dispatch_deepseek(
     reasoning_insufficient: bool = False,
     same_hypothesis_failures: int = 0,
 ) -> str:
-    """[仅限短任务 <45s] 同步通过 ds deepseek 只读派单（默认且始终 read-only，不提权；支持 context_files/include_diff 自动 0-token 切片打包）。除 research 外须传原作者 author；需要显式可写实施请改用 dispatch_cli 的 deepseek_rw（仅 code/script 且过门禁、不追加目录）。high/max 深度思考或多文件审查请改用 start_deepseek_job + read_job，避免触发客户端 60s 超时。"""
+    """[仅限短任务 <45s] 同步通过 ds deepseek 只读派单（默认且始终 read-only，不提权；默认原生非交互流 terminal=False，真实 usage 与 monitor 事件；需可见终端时显式 terminal=True；支持 context_files/include_diff 自动 0-token 切片打包）。除 research 外须传原作者 author；需要显式可写实施请改用 dispatch_cli 的 deepseek_rw（仅 code/script 且过门禁、不追加目录）。high/max 深度思考或多文件审查请改用 start_deepseek_job + read_job，避免触发客户端 60s 超时。"""
     return await asyncio.to_thread(
         _dispatch.dispatch_deepseek,
         task,
@@ -383,40 +402,6 @@ async def run_ego_browser(
     )
 
 
-@mcp.tool(annotations=_NON_DESTRUCTIVE)
-async def novel_gate(
-    action: Literal[
-        "check",
-        "score",
-        "gate",
-        "fact_prep",
-        "fact_submit",
-        "compile",
-        "daily_status",
-        "studio_status",
-        "status",
-        "books",
-    ],
-    chapters: list[int] | None = None,
-    book: str | None = None,
-    receipt_path: str | None = None,
-    profile: Literal["auto", "apocalypse", "slice-of-life", "short", "general"] = "auto",
-    guardrails: bool = True,
-    timeout_sec: int = 120,
-) -> dict:
-    """运行创作项目的工程门禁。用 studio_root 或 COWORK_NOVEL_STUDIO_ROOT 指定项目。"""
-    return await asyncio.to_thread(
-        _novel_gate.run_novel_gate,
-        action,
-        chapters=chapters,
-        book=book,
-        receipt_path=receipt_path,
-        profile=profile,
-        guardrails=guardrails,
-        timeout_sec=timeout_sec,
-    )
-
-
 @mcp.tool(annotations=_READ_ONLY)
 def check_role(
     author: str,
@@ -440,39 +425,20 @@ def check_role(
 
 
 @mcp.tool(annotations=_NON_DESTRUCTIVE)
-def pool_lock(
-    action: Literal["status", "acquire", "release"],
-    pool: str | None = None,
-    owner: str | None = None,
-    task_id: str | None = None,
-    force: bool = False,
-    reclaim_stale: bool = False,
-    dry_run: bool = False,
-) -> dict:
-    """[DEPRECATED] 历史兼容层：管理原子目录锁（Gemini Web A/B 池已停用）。"""
-    try:
-        if action == "status":
-            return _locks.list_locks()
-        if not pool:
-            return {"ok": False, "reason": "pool is required for acquire/release"}
-        if action == "acquire":
-            return _locks.acquire_lock(pool, owner or "", task_id or "", dry_run=dry_run)
-        return _locks.release_lock(pool, owner=owner, force=force, dry_run=dry_run, reclaim_stale=reclaim_stale)
-    except _ERRORS as exc:
-        return {"ok": False, "reason": str(exc)}
-
-
-@mcp.tool(annotations=_NON_DESTRUCTIVE)
-def quota(action: Literal["status", "set", "clear"], member: str | None = None,
+def quota(action: Literal["status", "set", "clear", "low", "clear_low"], member: str | None = None,
           reset_at: str | None = None, reason: str = "") -> dict:
-    """管理成员额度冷却记录。"""
+    """管理成员额度冷却与低额度预警记录（status/set/clear/low/clear_low）。"""
     try:
         if action == "status":
             return _quota.list_cooldowns()
         if not member:
-            return {"ok": False, "reason": "member is required for set/clear"}
+            return {"ok": False, "reason": "member is required for set/clear/low/clear_low"}
         if action == "clear":
             return _quota.clear_cooldown(member)
+        if action == "low":
+            return _quota.set_low_quota(member, reason, reset_at=reset_at)
+        if action == "clear_low":
+            return _quota.clear_low_quota(member)
         if reset_at is None:
             return {"ok": False, "reason": "reset_at is required for set"}
         return _quota.set_cooldown(member, reset_at, reason)
@@ -946,16 +912,16 @@ def probe_http_mcp_e2e(
     read_latencies = [float(c["latency_ms"]) for c in calls if c.get("tool") == "read_job" and c.get("ok")]
     nonblocking_read_ms = round(max(read_latencies), 1) if read_latencies else None
     runtime = l1.get("runtime") or {}
-    has_novel_gate = "novel_gate" in (l1.get("tools") or [])
+    has_monitor_runs = "monitor_runs" in (l1.get("tools") or [])
     l3_ok = (
         l1.get("ok") is True
         and runtime.get("stale") is False
-        and has_novel_gate
+        and has_monitor_runs
         and nonblocking_read_ms is not None
         and nonblocking_read_ms <= max_latency_ms
     )
-    if not has_novel_gate:
-        errors.append("L3: novel_gate tool not registered")
+    if not has_monitor_runs:
+        errors.append("L3: monitor_runs tool not registered")
     if nonblocking_read_ms is None:
         errors.append("L3: read_job non-blocking probe did not succeed")
 
@@ -980,7 +946,7 @@ def probe_http_mcp_e2e(
             "nonblocking_read_job_ms": nonblocking_read_ms,
             "stale": runtime.get("stale"),
             "tool_count": l1.get("tool_count"),
-            "has_novel_gate": has_novel_gate,
+            "has_monitor_runs": has_monitor_runs,
         },
         "errors": errors,
     }

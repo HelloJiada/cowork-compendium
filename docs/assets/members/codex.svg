@@ -1,10 +1,7 @@
 <svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="96" height="76" viewBox="0 0 96 76" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g id="&#231;&#186;&#191;&#230;&#143;&#143; / &#229;&#143;&#175;&#228;&#185;&#144;">
-<path id="Vector" d="M25 26L31 65C41 69 52 69 64 65L71 26M47 20L54 6H72V10H57L52 20M24 20H72C74.6667 20 75.6667 22 75 26H21C20.3333 22 21.3333 20 24 20Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#495255"/>
-<path id="Vector_2" d="M28 40C36 45.3333 43.6667 44.6667 51 38C58.3333 31.3333 64.3333 30.3333 69 35M29 48C36.3333 53.3333 43.6667 52.6667 51 46C58.3333 39.3333 64 38.3333 68 43M32 62C41.3333 65.3333 52 65.3333 64 62M31 30L32 38M35 52L36 60M14 66L24 68M19 70L33 71M62 71L79 67M72 71L83 68" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" stroke="#495255"/>
-<path id="Vector_3" d="M37 11C37 12.6569 35.6569 14 34 14C32.3431 14 31 12.6569 31 11C31 9.34315 32.3431 8 34 8C35.6569 8 37 9.34315 37 11Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#495255"/>
-<path id="Vector_4" d="M24.6 7C24.6 7.88366 23.8837 8.6 23 8.6C22.1163 8.6 21.4 7.88366 21.4 7C21.4 6.11634 22.1163 5.4 23 5.4C23.8837 5.4 24.6 6.11634 24.6 7Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#495255"/>
-<path id="Vector_5" d="M44.3 32C44.3 33.2703 43.2703 34.3 42 34.3C40.7297 34.3 39.7 33.2703 39.7 32C39.7 30.7297 40.7297 29.7 42 29.7C43.2703 29.7 44.3 30.7297 44.3 32Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#495255"/>
-<path id="Vector_6" d="M56 55C56 56.1046 55.1046 57 54 57C52.8954 57 52 56.1046 52 55C52 53.8954 52.8954 53 54 53C55.1046 53 56 53.8954 56 55Z" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke="#495255"/>
+<g stroke="#3d464d" stroke-linecap="round" stroke-linejoin="round">
+<polygon points="48,14 69,26 69,50 48,62 27,50 27,26" stroke-width="2"/>
+<polygon points="48,24 60,31 60,45 48,52 36,45 36,31" stroke-width="1.6"/>
+<path d="M48 14V24M69 26L60 31M69 50L60 45M48 62V52M27 50L36 45M27 26L36 31" stroke-width="1.4"/>
 </g>
 </svg>

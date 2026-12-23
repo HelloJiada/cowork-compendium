@@ -36,7 +36,7 @@ class CompendiumTest(unittest.TestCase):
     def test_offline_page(self):
         page = self.render()
         self.assertEqual(re.findall('src="assets/members/(.*?).svg"', page), list(report.ORDER))
-        self.assertEqual(page.count('aria-controls="shared" aria-expanded="false"'), 5)
+        self.assertEqual(page.count('aria-controls="shared" aria-expanded="false"'), 9)
         self.assertEqual(page.count('<details>'), 3)
         self.assertEqual(page.count('role="tab"'), 13)
         self.assertEqual(page.count('role="tabpanel"'), 13)
@@ -46,6 +46,9 @@ class CompendiumTest(unittest.TestCase):
         self.assertIn('../tools/vendor/mermaid.min.js', page)
         self.assertTrue((report.ROOT / 'tools/vendor/mermaid.min.js').is_file())
         self.assertIn('read_codex_review', page)
+        self.assertIn('monitor_runs', page)
+        for stale in ('pool_lock', 'novel_gate', '结果缓存', '自动升降一档', 'quota · lock'):
+            self.assertNotIn(stale, page)
         for path in (report.ROOT / '.agents/skills').glob('*/SKILL.md'):
             self.assertIn(path.parent.name, page)
         for private in ('/Users/', '/usr/local/', '@163.com', '<svg', 'https://', 'session_id'):
@@ -56,12 +59,12 @@ class CompendiumTest(unittest.TestCase):
         graphs = [html.unescape(s) for s in re.findall('<template>(.*?)</template>', page, re.S)]
         expected = [
             ('单兵执行', '核对失败原因再换方法或换人', '同一假设连修两次', 'pm reject', 'gate check-delivery'),
-            ('一次性派单', '小笼包必传 task_id', 'fresh_session=True', 'Codex / Claude / 小笼包 / 大豆包',
-             '按最后使用时间保留 14 天（派单结果缓存 7 天）', '超时或其他失败'),
+            ('一次性派单', 'Gemini Pi必传 task_id', 'fresh_session=True', 'Codex / Claude / Gemini Pi / Antigravity',
+             '按最后使用时间保留 14 天', '超时或其他失败'),
             ('Google Flow', '直接选择 ChatGPT Web', '不可从 Google Flow 自动降级', '视频禁止降级',
-             '认证或人工验证', '本地脚本', '团队态由小笼包主写 + 跨家族复核'),
-            ('克劳德', '可乐', '大豆包', '小笼包', '大米饭', '固定 deepseek-reasoner', '拒绝无效覆盖',
-             '按验收账本自动升降一档（小笼包小说创作固定不自适应）', '交互式续接保留原会话模型/深度（Pi 小说除外）'),
+             '认证或人工验证', '本地脚本', '团队态由Gemini Pi主写 + 跨家族复核'),
+            ('Claude', 'Codex', 'Antigravity', 'Gemini Pi', 'DeepSeek', '固定 deepseek-reasoner', '拒绝无效覆盖',
+             '验收历史仅用于只读诊断', '交互式续接保留原会话模型/深度（长篇叙事任务除外）'),
             ('当前会话绑定统计', '冷启动与续接用量', '可比用量、耗时与验收记录才是收益证据'),
         ]
         self.assertEqual(len(graphs), len(expected))
@@ -70,18 +73,18 @@ class CompendiumTest(unittest.TestCase):
                 self.assertIn(term, graph)
             self.assertIn('-->|', graph)
         self.assertNotIn('已审两轮', graphs[0])
-        self.assertIn('Gemini.app / Pi 入口小笼包可兼任主写，仍须跨家族只读复核', page)
+        self.assertIn('Gemini.app / Pi 入口Gemini Pi可兼任主写，仍须跨家族只读复核', page)
         self.assertNotIn('只重建一次', graphs[1])
         self.assertIn('预设值', page)
-        self.assertNotIn('小笼包两轮回取暗号', graphs[4])
+        self.assertNotIn('Gemini Pi 两轮回取暗号', graphs[4])
         self.assertNotIn('其他渠道', graphs[4])
         tools_cli = page.split('id="tools-1"', 1)[1].split('id="tools-2"', 1)[0]
         for subcmd in ('pm', 'status', 'guide', 'doctor', 'check', 'git-preflight',
-                       'taxonomy', 'budget', 'route', 'terminals',
-                       'pack-context', 'sessions', 'gate', 'quota', 'lock'):
+                       'taxonomy', 'budget', 'route',
+                       'pack-context', 'sessions', 'gate', 'quota', 'monitor', 'resume', 'cleanup', 'pm export-thread', 'route --report'):
             self.assertIn(subcmd, tools_cli)
         adv_guide = page.split('id="advanced-1"', 1)[1].split('id="advanced-2"', 1)[0]
-        self.assertIn('切换主会话时重新声明，按最后使用时间保留 14 天（结果缓存 7 天）', adv_guide)
+        self.assertIn('切换主会话时重新声明，按最后使用时间保留 14 天', adv_guide)
 
     def test_entry_review_and_alias(self):
         state = {'active_main': {'main_cli': 'pi', 'main_session_id': 'secret-main'}, 'bindings': {}}
@@ -110,7 +113,7 @@ class CompendiumTest(unittest.TestCase):
         self.team['members']['xiaolongbao']['reviewer_families'] = ['deepseek']
         self.assertEqual(report.review_pool(self.team, 'xiaolongbao'), [])
         page = self.render(state)
-        self.assertIn('Pi CLI · 小笼包 担任 PM', page)
+        self.assertIn('Pi CLI · Gemini Pi 担任 PM', page)
         self.assertIn('当前 PM 兼任主写', page)
         self.assertIn('当前 1 / 累计 2 条 · 3 轮', page)
         self.assertNotIn('secret-', page)
@@ -153,7 +156,7 @@ class CompendiumTest(unittest.TestCase):
 
     def test_five_worker_budgets(self):
         page = self.render()
-        self.assertEqual(page.count('<details class="profiles">'), 10)
+        self.assertEqual(page.count('<details class="profiles">'), 18)
         self.assertIn('gemini-flash · 不支持独立思考参数', page)
         self.assertIn('固定模型 deepseek-reasoner', page)
         self.assertIn('无可信授权，中台拒绝', page)
@@ -226,32 +229,3 @@ class CompendiumTest(unittest.TestCase):
                     self.assertNotEqual(report.main(), 0)
                 self.assertEqual(output.read_text(), 'old')
                 self.assertEqual(list(Path(folder).iterdir()), [output])
-
-    def test_docs_output_uses_local_assets_and_ignores_runtime_state(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            output = root / 'docs/index.html'
-            output.parent.mkdir()
-            for directory in ('assets', 'vendor'):
-                (output.parent / directory).symlink_to(report.ROOT / 'docs' / directory)
-            args = ['render', '--out', str(output)]
-            with (
-                patch.object(report, 'ROOT', root),
-                patch.object(report, 'tool_rows', return_value=''),
-                patch.object(report, 'load_bindings', side_effect=AssertionError),
-                patch.object(report, 'load_cooldowns', side_effect=AssertionError),
-                patch.dict(os.environ, COWORK_ACTIVE_PM='unknown-member'),
-                redirect_stdout(StringIO()),
-            ):
-                with patch.object(sys, 'argv', args):
-                    self.assertEqual(report.main(), 0)
-                with patch.object(sys, 'argv', args + ['--check']):
-                    self.assertEqual(report.main(), 0)
-            page = output.read_text(encoding='utf-8')
-            self.assertIn('<script src="vendor/mermaid.min.js">', page)
-            self.assertEqual(re.findall(r'src="assets/members/(.*?).svg"', page), list(report.ORDER))
-            for member in report.ORDER:
-                self.assertTrue((report.ROOT / 'docs/assets/members' / f'{member}.svg').is_file())
-            self.assertTrue((report.ROOT / 'docs/vendor/mermaid.min.js').is_file())
-            self.assertNotIn('会话记录', page)
-            self.assertNotIn('&quot;bindings&quot;', page)

@@ -9,7 +9,6 @@ from contextlib import redirect_stdout
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -19,7 +18,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from cowork import cli, config, dispatch, gate, locks
+from cowork import cli, config, dispatch, gate
 from tests._helpers import patch_unpaused_team
 
 
@@ -59,7 +58,7 @@ sys.exit(cli.main(['status', '--json']))
         with self.assertRaises(ValueError):
             config.resolve_member_id("nonexistent", team)
 
-    def test_ds_alias_and_family(self):
+    def test_dst_alias_and_family(self):
         self.assertEqual(config.resolve_member_id("ds"), "deepseek")
         self.assertEqual(gate.check_role("xiaolongbao", "ds")["reviewer"], "deepseek")
         for author, reviewer in [("antigravity", "xiaolongbao"), ("ds", "deepseek")]:
@@ -100,11 +99,11 @@ sys.exit(cli.main(['status', '--json']))
 
     def test_deepseek_author_required_except_research(self):
         with self.assertRaisesRegex(ValueError, "author"):
-            dispatch.validate_deepseek_dispatch("task", task_kind="code")
-        dispatch.validate_deepseek_dispatch("task", task_kind="code", author="codex")
-        dispatch.validate_deepseek_dispatch("task", task_kind="research")
+            dispatch.validate_deepseek_dispatch("task", task_kind="code", task_profile="development")
+        dispatch.validate_deepseek_dispatch("task", task_kind="code", task_profile="development", author="codex")
+        dispatch.validate_deepseek_dispatch("task", task_kind="research", task_profile="research")
 
-    def test_ds_and_legacy_commands(self):
+    def test_dst_and_legacy_commands(self):
         for name in ("ds", "deepseek"):
             exe = "/usr/local/bin/" + name
             command, _ = dispatch.build_deepseek_command(exe, "low")
@@ -148,77 +147,10 @@ sys.exit(cli.main(['status', '--json']))
                 self.assertEqual(read_json.call_count, 2)
 
 
-class LocksTests(unittest.TestCase):
-    LEGACY_TEAM = {"pools": ["A", "B"]}
-
     def test_default_config_has_no_retired_pools(self):
         self.assertNotIn("pools", config.load_team())
-        self.assertEqual(locks.list_locks()["pools"], {})
         self.assertEqual(cli.status()["locks"], {})
 
-    def test_atomic_acquire_conflict_and_release(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            locks_dir = Path(tmp)
-            st0 = locks.list_locks(locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertFalse(st0["pools"]["A"]["locked"])
-
-            acq = locks.acquire_lock("A", "claude", "task-1", locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertTrue(acq["ok"])
-            self.assertTrue(locks.list_locks(locks_dir=locks_dir, team=self.LEGACY_TEAM)["pools"]["A"]["locked"])
-
-            conflict = locks.acquire_lock("A", "deepseek", "task-2", locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertFalse(conflict["ok"])
-            self.assertEqual(conflict["holder"]["owner"], "claude")
-
-            wrong_owner = locks.release_lock("A", owner="deepseek", locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertFalse(wrong_owner["ok"])
-
-            rel = locks.release_lock("A", owner="claude", locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertTrue(rel["ok"])
-            self.assertTrue(rel["released"])
-            self.assertFalse(locks.list_locks(locks_dir=locks_dir, team=self.LEGACY_TEAM)["pools"]["A"]["locked"])
-
-    def test_acquire_dry_run_does_not_create_lock_dir(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            locks_dir = Path(tmp) / 'locks'
-            result = locks.acquire_lock('A', 'claude', 'task', dry_run=True, locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertTrue(result['ok'])
-            self.assertTrue(result['dry_run'])
-            self.assertTrue(result['would_acquire'])
-            self.assertFalse(result['locked'])
-            self.assertEqual(Path(result['path']), locks_dir / 'A')
-            self.assertFalse(locks_dir.exists())
-
-    def test_acquire_dry_run_reports_conflict_without_writing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            locks_dir = Path(tmp)
-            locks.acquire_lock('A', 'claude', 'first', locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            meta = locks_dir / 'A' / 'meta.json'
-            before = meta.read_bytes()
-            result = locks.acquire_lock('A', 'deepseek', 'second', dry_run=True, locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertFalse(result['ok'])
-            self.assertTrue(result['locked'])
-            self.assertFalse(result['would_acquire'])
-            self.assertEqual(result['holder']['owner'], 'claude')
-            self.assertEqual(meta.read_bytes(), before)
-
-    def test_acquire_dry_run_validates_inputs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            locks_dir = Path(tmp) / 'locks'
-            for args in (('invalid', 'claude', 'task'), ('A', ' ', 'task'), ('A', 'claude', ' ')):
-                with self.subTest(args=args), self.assertRaises(ValueError):
-                    locks.acquire_lock(*args, dry_run=True, locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertFalse(locks_dir.exists())
-
-    def test_acquire_dry_run_detects_dangling_symlink_conflict(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            locks_dir = Path(tmp)
-            target = locks_dir / 'A'
-            target.symlink_to(locks_dir / 'absent')
-            result = locks.acquire_lock('A', 'claude', 'task', dry_run=True, locks_dir=locks_dir, team=self.LEGACY_TEAM)
-            self.assertFalse(result['would_acquire'])
-            self.assertIsNone(result['holder'])
-            self.assertTrue(target.is_symlink())
 
 
 class DeliveryVerificationTests(unittest.TestCase):
@@ -288,42 +220,8 @@ class DeliveryVerificationTests(unittest.TestCase):
 
 
 class NewFeatureTests(unittest.TestCase):
-    LEGACY_TEAM = {"pools": ["A", "B"]}
-
     def setUp(self):
         patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
-
-    def test_lock_dry_run_cases(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp)
-            self.assertFalse(locks.release_lock('A', dry_run=True, locks_dir=path, team=self.LEGACY_TEAM)['would_release'])
-            locks.acquire_lock('A', 'owner', 'task', locks_dir=path, team=self.LEGACY_TEAM)
-            no_owner = locks.release_lock('A', dry_run=True, locks_dir=path, team=self.LEGACY_TEAM)
-            self.assertFalse(no_owner['ok'])
-            self.assertFalse(no_owner['would_release'])
-            self.assertTrue(no_owner['dry_run'])
-            self.assertFalse(locks.release_lock('A', owner='wrong', dry_run=True, locks_dir=path, team=self.LEGACY_TEAM)['ok'])
-            self.assertTrue(locks.release_lock('A', owner='wrong', force=True, dry_run=True, locks_dir=path, team=self.LEGACY_TEAM)['would_release'])
-            self.assertTrue(locks.release_lock('A', owner='owner', dry_run=True, locks_dir=path, team=self.LEGACY_TEAM)['would_release'])
-            self.assertTrue((path / 'A' / 'meta.json').exists())
-            with self.assertRaises(ValueError):
-                locks.release_lock('invalid', dry_run=True, locks_dir=path, team=self.LEGACY_TEAM)
-
-    def test_release_active_lock_requires_owner(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp)
-            locks.acquire_lock('A', 'owner', 'task', locks_dir=path, team=self.LEGACY_TEAM)
-            result = locks.release_lock('A', locks_dir=path, team=self.LEGACY_TEAM)
-            self.assertFalse(result['ok'])
-            self.assertFalse(result['released'])
-            self.assertEqual(result['reason'], 'owner is required to release an active lock (or pass --force / --reclaim-stale)')
-            self.assertTrue((path / 'A').is_dir())
-            self.assertTrue((path / 'A' / 'meta.json').is_file())
-
-    def test_cli_lock_dry_run(self):
-        with patch.object(cli.locks, 'release_lock', return_value={'ok': True}) as release, redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.lock_main(['release', '--pool', 'A', '--dry-run']), 0)
-            self.assertTrue(release.call_args.kwargs['dry_run'])
 
     def test_gate_error_hints(self):
         pm = config.load_team()['pm']
@@ -332,7 +230,7 @@ class NewFeatureTests(unittest.TestCase):
                  (['check-role', '--author', pm, '--reviewer', pm_reviewer], 'PM author'),
                  (['check-role', '--author', 'missing', '--reviewer', 'deepseek'], 'known members'),
                  (['check-review', '--task-kind', 'image', '--author-family', 'gpt', '--reviewer-family', 'deepseek'], 'Web-first'),
-                 (['check-dispatch', '--task-kind', 'image', '--channel', 'local_qwen_image', '--fallback-reason', 'quota_exhausted'], 'ChatGPT Web JSON evidence'),
+                 (['check-dispatch', '--task-kind', 'image', '--channel', 'local_qwen_image', '--fallback-reason', 'quota_exhausted'], 'invalid choice'),
                  (['check-dispatch', '--task-kind', 'code', '--channel', 'local_cli', '--fallback-reason', 'auth_or_captcha'], 'authentication'),
                  (['check-dispatch', '--task-kind', 'invalid', '--channel', 'local_cli'], 'invalid choice')]
         for args, reason in cases:
@@ -347,31 +245,31 @@ class NewFeatureTests(unittest.TestCase):
 
 class ScopedDispatchTests(unittest.TestCase):
     def test_options_and_base_separator(self):
-        cmd, _ = dispatch.build_cli_command('claude', 'prompt', '/fake', add_dirs=['~/one', Path('/tmp/two')], allowed_tools=['Read', 'Bash(git:*)'])
+        cmd, _ = dispatch.build_cli_command('claude', 'prompt', '/fake', task_profile="development", add_dirs=['~/one', Path('/tmp/two')], allowed_tools=['Read', 'Bash(git:*)'])
         self.assertEqual(cmd[-8:], ['--add-dir', str(Path.home() / 'one'), '--add-dir', '/tmp/two', '--allowedTools', 'Read,Bash(git:*)', '--', 'prompt'])
-        cmd, _ = dispatch.build_cli_command('claude_adb', 'prompt', '/fake')
+        cmd, _ = dispatch.build_cli_command('claude_adb', 'prompt', '/fake', task_profile="development")
         self.assertIn('--allowedTools', cmd)
         self.assertEqual(cmd[-2:], ['--', 'prompt'])
-        cmd, _ = dispatch.build_cli_command('claude', 'prompt', '/fake', add_dirs=['/tmp'])
+        cmd, _ = dispatch.build_cli_command('claude', 'prompt', '/fake', task_profile="development", add_dirs=['/tmp'])
         self.assertEqual(cmd[-4:], ['--add-dir', '/tmp', '--', 'prompt'])
 
     def test_validation(self):
         for member, kwargs in [('claude_adb', {'allowed_tools': ['Read']}), ('codex_ro', {'add_dirs': ['/tmp']}), ('codex_rw', {'allowed_tools': ['Read']})]:
             with self.subTest(member=member), self.assertRaises(ValueError):
-                dispatch.build_cli_command(member, 'p', '/fake', **kwargs)
+                dispatch.build_cli_command(member, 'p', '/fake', task_profile="development", **kwargs)
         for name in ('add_dirs', 'allowed_tools'):
             for value in ('', ' ', '-bad', '  -bad', 'a\nb', 'a\x7fb'):
                 with self.subTest(name=name, value=value), self.assertRaises(ValueError):
-                    dispatch.build_cli_command('claude', 'p', '/fake', **{name: [value]})
+                    dispatch.build_cli_command('claude', 'p', '/fake', task_profile="development", **{name: [value]})
             with self.assertRaises(ValueError):
-                dispatch.build_cli_command('claude', 'p', '/fake', **{name: 'Read'})
-        dispatch.build_cli_command('codex_ro', 'p', '/fake', add_dirs=[], allowed_tools=[])
+                dispatch.build_cli_command('claude', 'p', '/fake', task_profile="development", **{name: 'Read'})
+        dispatch.build_cli_command('codex_ro', 'p', '/fake', task_profile="development", add_dirs=[], allowed_tools=[])
 
 
 
 class DispatchGateIntegrationTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
+        patch_unpaused_team(self, headless=True, pm="deepseek")  # Codex is a worker in this scenario.
         self.quota_temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.quota_temp.cleanup)
         patcher = patch.object(dispatch.quota, "COOLDOWN_FILE", Path(self.quota_temp.name) / "quota.json")
@@ -380,13 +278,13 @@ class DispatchGateIntegrationTests(unittest.TestCase):
 
     @patch.object(dispatch.subprocess, "run")
     def test_dispatch_blocks_same_family_and_pm_before_spawn(self, run_mock):
-        err_missing_kind = dispatch.dispatch_cli("claude", "hello", reviewer="deepseek")
+        err_missing_kind = dispatch.dispatch_cli("claude", "hello", reviewer="deepseek", task_profile="development")
         self.assertIn("task_kind", err_missing_kind)
 
-        err_missing_reviewer = dispatch.dispatch_cli("codex_rw", "hello", task_kind="code")
+        err_missing_reviewer = dispatch.dispatch_cli("codex_rw", "hello", task_kind="code", task_profile="development")
         self.assertIn("reviewer", err_missing_reviewer)
 
-        err_same = dispatch.dispatch_cli("codex_rw", "hello", reviewer="claude", task_kind="code")
+        err_same = dispatch.dispatch_cli("codex_rw", "hello", reviewer="claude", task_kind="code", task_profile="development")
         self.assertTrue(err_same.startswith("[ERROR]"))
         self.assertIn("same-family", err_same)
 
@@ -403,9 +301,9 @@ class DispatchGateIntegrationTests(unittest.TestCase):
         self.assertTrue(err_pm_research.startswith("[ERROR]"))
         self.assertIn("PM author", err_pm_research)
 
-        err_web = dispatch.dispatch_cli("codex_rw", "hello", reviewer="deepseek", task_kind="image")
+        err_web = dispatch.dispatch_cli("codex_rw", "hello", reviewer="deepseek", task_kind="image", task_profile="research")
         self.assertTrue(err_web.startswith("[ERROR]"))
-        self.assertIn("image fallback requires local_qwen_image", err_web)
+        self.assertIn("image requires google_flow or chatgpt_web", err_web)
 
         run_mock.assert_not_called()
 
@@ -415,7 +313,7 @@ class DispatchGateIntegrationTests(unittest.TestCase):
             dispatch.subprocess, "run", return_value=completed
         ) as run_mock:
             for kind in ("research", "planning", "writing", "doc_review", "second_opinion"):
-                self.assertEqual(dispatch.dispatch_cli("antigravity", "text", reviewer="deepseek", task_kind=kind, terminal=False), "ok")
+                self.assertEqual(dispatch.dispatch_cli("antigravity", "text", reviewer="deepseek", task_kind=kind, task_profile="research", terminal=False), "ok")
         self.assertEqual(run_mock.call_count, 5)
 
     def test_dispatch_allows_valid_role_and_code_kind(self):
@@ -423,7 +321,7 @@ class DispatchGateIntegrationTests(unittest.TestCase):
         with patch.object(dispatch, "resolve_bin", return_value="/fake/codex"), patch.object(
             dispatch.subprocess, "run", return_value=completed
         ) as run_mock:
-            out = dispatch.dispatch_cli("codex_rw", "implement feature", reviewer="deepseek", task_kind="code", terminal=False)
+            out = dispatch.dispatch_cli("codex_rw", "implement feature", reviewer="deepseek", task_kind="code", task_profile="development", terminal=False)
         self.assertEqual(out, "ok")
         run_mock.assert_called_once()
 
@@ -451,7 +349,7 @@ class DispatchGateIntegrationTests(unittest.TestCase):
                     terminal=False,
                 )
                 deepseek_out = dispatch.dispatch_deepseek(
-                    "review task", author="antigravity", task_kind="code",
+                    "review task", author="antigravity", task_kind="code", task_profile="development",
                     fallback_reason="claude_sync_mcp_60s_timeout", fallback_evidence=str(ev),
                     terminal=False,
                 )
@@ -460,29 +358,29 @@ class DispatchGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(run_mock.call_count, 2)
 
                 bad_channel = dispatch.dispatch_cli(
-                    "antigravity", "task", reviewer="deepseek", task_kind="code",
+                    "antigravity", "task", reviewer="deepseek", task_kind="code", task_profile="development",
                     fallback_reason="claude_sync_mcp_60s_timeout", fallback_evidence=str(ev),
                     channel_fallback_reason="not_a_valid_enum",
                     allow_self_cli=True,
                     terminal=False,
                 )
                 auth_blocked = dispatch.dispatch_deepseek(
-                    "review task", author="codex", task_kind="code",
+                    "review task", author="codex", task_kind="code", task_profile="development",
                     fallback_reason="auth_or_captcha",
                     terminal=False,
                 )
                 auth_override_cli = dispatch.dispatch_cli(
-                    "antigravity", "task", reviewer="deepseek", task_kind="code",
+                    "antigravity", "task", reviewer="deepseek", task_kind="code", task_profile="development",
                     fallback_reason="auth_or_captcha", channel_fallback_reason="quota_exhausted",
                     terminal=False,
                 )
                 auth_override_deepseek = dispatch.dispatch_deepseek(
-                    "review task", author="codex", task_kind="code",
+                    "review task", author="codex", task_kind="code", task_profile="development",
                     fallback_reason="auth_or_captcha", channel_fallback_reason="quota_exhausted",
                     terminal=False,
                 )
                 auth_in_channel = dispatch.dispatch_cli(
-                    "antigravity", "task", reviewer="deepseek", task_kind="code",
+                    "antigravity", "task", reviewer="deepseek", task_kind="code", task_profile="development",
                     fallback_reason="claude_sync_mcp_60s_timeout", fallback_evidence=str(ev),
                     channel_fallback_reason="auth_or_captcha",
                     allow_self_cli=True,
@@ -614,53 +512,6 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(result['reason'], 'cannot read')
                 self.assertIn(next_step, result['hint'])
 
-    def test_lock_acquire_dry_run_flag_and_help(self):
-        run = locks.acquire_lock
-        with patch.object(cli.locks, 'acquire_lock') as acquire:
-            with redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exit_info:
-                cli.main(['lock', 'acquire', '--help'])
-            self.assertEqual(exit_info.exception.code, 0)
-            self.assertIn('--dry-run', output.getvalue())
-            acquire.assert_not_called()
-
-            with tempfile.TemporaryDirectory() as tmp:
-                locks_dir = Path(tmp) / 'locks'
-                legacy_team = {'pools': ['A', 'B']}
-                acquire.side_effect = lambda *args, **kwargs: run(*args, **kwargs, locks_dir=locks_dir, team=legacy_team)
-                with redirect_stdout(io.StringIO()) as output:
-                    self.assertEqual(cli.main(['lock', 'acquire', '--pool', 'A', '--owner', 'claude',
-                                               '--task-id', 'smoke', '--dry-run']), 0)
-                self.assertTrue(json.loads(output.getvalue())['would_acquire'])
-                self.assertFalse(locks_dir.exists())
-
-    def test_lock_exception_hints(self):
-        for args, reason in ((['acquire', '--pool', 'A'], 'required'),
-                             (['acquire', '--pool', 'invalid', '--owner', 'claude', '--task-id', 'smoke'],
-                              'unknown pool')):
-            with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(cli.main(['lock', *args]), 1)
-                result = json.loads(output.getvalue())
-                self.assertFalse(result['ok'])
-                self.assertIn(reason, result['reason'])
-                self.assertIn('--help', result['hint'])
-
-    def test_lock_conflict_hints(self):
-        cases = [('acquire_lock', ['acquire', '--pool', 'A', '--owner', 'deepseek', '--task-id', 'next']),
-                 ('release_lock', ['release', '--pool', 'A', '--owner', 'deepseek', '--dry-run'])]
-        legacy_team = {'pools': ['A', 'B']}
-        with tempfile.TemporaryDirectory() as tmp:
-            locks_dir = Path(tmp)
-            locks.acquire_lock('A', 'claude', 'first', locks_dir=locks_dir, team=legacy_team)
-            for name, args in cases:
-                run = getattr(locks, name)
-                with self.subTest(name=name), patch.object(locks, name, side_effect=lambda *a, **kw: run(
-                        *a, **kw, locks_dir=locks_dir, team=legacy_team)), redirect_stdout(io.StringIO()) as output:
-                    self.assertEqual(cli.main(['lock', *args]), 1)
-                    result = json.loads(output.getvalue())
-                    self.assertFalse(result['ok'])
-                    self.assertEqual(result['holder']['owner'], 'claude')
-                    self.assertIn('lock status', result['hint'])
-
     def test_guide_command_json_and_text(self):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(['guide', '--json']), 0)
@@ -670,7 +521,7 @@ class CliTests(unittest.TestCase):
         self.assertIn(payload['team']['pm'], payload['team']['members'])
         self.assertIn('claude', payload['team']['members'])
         registry = payload['project_registry']
-        self.assertEqual(registry, {'path': None, 'projects': [], 'error': None})
+        self.assertTrue(registry['error'] is not None or registry['projects'])
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(['guide']), 0)
         text = output.getvalue()
@@ -705,7 +556,6 @@ class CliTests(unittest.TestCase):
 
 
 class HardeningTests(unittest.TestCase):
-    LEGACY_TEAM = {'pools': ['A', 'B']}
 
     def setUp(self):
         patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
@@ -714,80 +564,11 @@ class HardeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             loop = Path(tmp) / 'loop'
             loop.symlink_to(loop)
-            for entry, args in ((cli.main, ['status', '--json']), (cli.gate_main, ['check-role', '--author', 'claude', '--reviewer', 'deepseek']), (cli.lock_main, ['status'])):
+            for entry, args in ((cli.main, ['status', '--json']), (cli.gate_main, ['check-role', '--author', 'claude', '--reviewer', 'deepseek'])):
                 out = io.StringIO()
                 with patch.object(config, 'TEAM_FILE', loop), redirect_stdout(out):
                     self.assertEqual(entry(args), 1)
                 self.assertFalse(json.loads(out.getvalue())['ok'])
-
-    def test_stale_reclaim(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            locks.acquire_lock('A', 'claude', 'task', locks_dir=root, team=self.LEGACY_TEAM)
-            self.assertTrue(locks.list_locks(locks_dir=root, team=self.LEGACY_TEAM)['pools']['A']['pid_alive'])
-            self.assertFalse(locks.release_lock('A', owner='deepseek', reclaim_stale=True, locks_dir=root, team=self.LEGACY_TEAM)['ok'])
-            meta = root / 'A' / 'meta.json'
-            data = json.loads(meta.read_text()); data['pid'] = 99999999
-            meta.write_text(json.dumps(data))
-            with patch.object(locks.os, 'kill', side_effect=ProcessLookupError):
-                self.assertTrue(locks.list_locks(locks_dir=root, team=self.LEGACY_TEAM)['pools']['A']['stale'])
-                self.assertTrue(locks.release_lock('A', owner='deepseek', reclaim_stale=True, locks_dir=root, team=self.LEGACY_TEAM)['reclaimed_stale'])
-            self.assertIsNone(locks._is_pid_alive(True))
-
-    def test_reclaim_serializes_concurrent_acquire(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self.assertTrue(locks.acquire_lock('A', 'old', 'old', locks_dir=root, team=self.LEGACY_TEAM)['ok'])
-            entered, resume, attempting = threading.Event(), threading.Event(), threading.Event()
-            results = {}
-            def stale(_pid):
-                entered.set()
-                if not resume.wait(2):
-                    raise RuntimeError('test timed out')
-                return False
-            def reclaim():
-                results['release'] = locks.release_lock('A', reclaim_stale=True, locks_dir=root, team=self.LEGACY_TEAM)
-            def acquire():
-                results['acquire'] = locks.acquire_lock('A', 'new', 'new', locks_dir=root, team=self.LEGACY_TEAM)
-            real_flock = locks.fcntl.flock
-            def observed_flock(fd, operation):
-                if threading.current_thread().name == 'concurrent-acquire' and operation == locks.fcntl.LOCK_EX:
-                    attempting.set()
-                return real_flock(fd, operation)
-            with patch.object(locks, '_is_pid_alive', side_effect=stale), \
-                 patch.object(locks.fcntl, 'flock', side_effect=observed_flock):
-                first = threading.Thread(target=reclaim)
-                second = threading.Thread(target=acquire, name='concurrent-acquire')
-                first.start()
-                try:
-                    self.assertTrue(entered.wait(2))
-                    second.start()
-                    self.assertTrue(attempting.wait(2))
-                finally:
-                    resume.set()
-                    first.join(2)
-                    if second.ident is not None:
-                        second.join(2)
-            self.assertFalse(first.is_alive())
-            self.assertFalse(second.is_alive())
-            self.assertTrue(results['release']['reclaimed_stale'])
-            self.assertTrue(results['acquire']['ok'])
-            self.assertEqual(json.loads((root / 'A' / 'meta.json').read_text())['owner'], 'new')
-
-    def test_lock_symlink_and_failed_metadata(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            external = root / 'external'
-            external.mkdir()
-            (external / 'meta.json').write_text('keep')
-            (root / 'A').symlink_to(external, target_is_directory=True)
-            self.assertFalse(locks.release_lock('A', force=True, locks_dir=root, team=self.LEGACY_TEAM)['ok'])
-            self.assertEqual((external / 'meta.json').read_text(), 'keep')
-            (root / 'A').unlink()
-            with patch.object(Path, 'write_text', side_effect=OSError('write failed')):
-                result = locks.acquire_lock('A', 'owner', 'task', locks_dir=root, team=self.LEGACY_TEAM)
-            self.assertFalse(result['ok'])
-            self.assertFalse((root / 'A').exists())
 
     def test_fingerprint_evidence_changed_and_missing(self):
         with tempfile.TemporaryDirectory() as tmp:

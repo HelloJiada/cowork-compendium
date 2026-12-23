@@ -33,24 +33,33 @@ BINDINGS_PATH = ROOT / 'state/sessions/bindings.json'
 QUOTA_PATH = ROOT / 'state/quota_cooldowns.json'
 DEFAULT_OUT = ROOT / 'reports/compendium-visualization.html'
 TEMPLATE = Path(__file__).with_name('compendium.html')
-ORDER = ('claude', 'codex', 'antigravity', 'xiaolongbao', 'deepseek')
-FAMILY = {'gpt': 'GPT', 'gemini': 'Gemini', 'deepseek': 'DeepSeek'}
+ORDER = ('claude', 'codex', 'antigravity', 'xiaolongbao', 'deepseek', 'xiaohanbao', 'grok', 'doubao', 'codebuddy')
+FAMILY = {
+    'gpt': 'GPT', 'gemini': 'Gemini', 'deepseek': 'DeepSeek',
+    'aws_quick': 'AWS Quick', 'grok': 'xAI Grok', 'doubao': 'Doubao', 'tencent': 'Tencent',
+}
 ENTRY = {'claude': 'Claude Code', 'codex': 'Codex CLI', 'agy': 'AGY CLI',
          'antigravity': 'AGY CLI', 'pi': 'Pi CLI', 'gemini.app': 'Gemini.app',
-         'chatgpt': 'ChatGPT', 'deepseek': 'DeepSeek CLI', 'ds': 'DeepSeek CLI'}
+         'chatgpt': 'ChatGPT', 'deepseek': 'DeepSeek', 'ds': 'DS',
+         'xiaohanbao': 'AWS Quick CLI', 'grok': 'Grok CLI',
+         'doubao': 'Doubao CLI', 'codebuddy': 'CodeBuddy CLI'}
 LEVEL = {'minimal': '极低', 'low': '低', 'medium': '中等', 'high': '高',
          'xhigh': '很高', 'max': '最高', 'off': '关闭'}
 TASK = {spec.kind.value: spec.label for spec in TASK_SPECS.values()}
 ROLES = {'claude': '拆单、调度、验收与独立复核', 'codex': '代码实现、调试与复核',
          'antigravity': '调研、备选实现与复核', 'xiaolongbao': '调研、规划、写作与开发',
-         'deepseek': '调研和复核只读；代码、脚本过门禁后可写工作区'}
-SKILLS = {'code-first-ops': '代码优先协作'}
+         'deepseek': '调研和复核只读；代码、脚本过门禁后可写工作区',
+         'xiaohanbao': '跨家族只读复核、规划分析与文档写作',
+         'grok': '跨家族只读复核、联网快查与备选代码实现',
+         'doubao': '跨家族只读复核、代码实现与轻量脚本',
+         'codebuddy': '轻量代码修改、文档整理与多家族复核'}
+SKILLS = {'code-first-ops': 'Code-First 协作规范'}
 TOOL_GROUPS = {'团队与环境': 'probe_team status doctor',
                '同步派单': 'dispatch_cli dispatch_deepseek',
                '异步任务': 'start_cli_job start_deepseek_job read_job',
                '只读审查': 'start_codex_review read_codex_review',
                '协作门禁': 'check_role check_dispatch check_review check_delivery',
-               '资源管理': 'pool_lock quota', '浏览器': 'run_ego_browser', '小说门禁': 'novel_gate'}
+               '监控与额度': 'monitor_runs budget_status recommend_route quota', '浏览器': 'run_ego_browser'}
 
 
 def esc(value: Any) -> str:
@@ -202,7 +211,7 @@ def command(mid, cli):
     return executable + args
 
 
-def member_views(team, ids, pm, direct, current, total, cooldowns, member_assets):
+def member_views(team, ids, pm, direct, current, total, cooldowns):
     cards, panels = [], []
     members = team['members']
     for mid in ids:
@@ -217,7 +226,7 @@ def member_views(team, ids, pm, direct, current, total, cooldowns, member_assets
         if mid == pm:
             badges.append('<span class="pm" aria-label="当前 PM">PM</span>')
         badge = ''.join(badges)
-        art = f'<img src="{esc(member_assets)}/{mid}.svg" width="96" height="76" alt="">' if mid in ORDER else '<span></span>'
+        art = f'<img src="assets/members/{mid}.svg" width="96" height="76" alt="">' if mid in ORDER else '<span></span>'
         cards.append(f'''<button type="button" class="card" id="card-{esc(mid)}" data-member="{esc(mid)}" aria-controls="shared" aria-expanded="false">
 <span class="top">{art}<span class="seal" title="{esc(detail)}">{state}</span></span>
 <span><strong>{esc(name(member))}</strong><span class="family">{esc(family)}<span class="badges">{badge}</span></span></span></button>''')
@@ -232,9 +241,8 @@ def member_views(team, ids, pm, direct, current, total, cooldowns, member_assets
             review_text = f'{"、".join(pool)}，任选一人跨家族只读复核'
         else:
             review_text = '暂无人选'
-        binding = protocol if current is None else f'{protocol} · 当前 {current[mid]} / 累计 {total[mid]} 条'
         info = rows([('状态', detail), ('职责', role), ('CLI', command(mid, cli)),
-                     ('会话绑定', binding),
+                     ('会话绑定', f'{protocol} · 当前 {current[mid]} / 累计 {total[mid]} 条'),
                      ('主写时审核', review_text)])
         note = '<p>PM 沿用主会话设置，下列配置仅用于接单。</p>' if mid == pm else ''
         routing = routing_view(cli) if cli.get('task_profiles') else note + task_groups(cli)
@@ -282,18 +290,29 @@ def tools_view(team, ids, cooldowns):
                 for task, sequence in routes.items() if mid in sequence]
         status, detail = member_status(member, cooldowns.get(mid))
         label_text = detail if status == '冷却中' else status
-        web.append((name(member), ' · '.join([FAMILY.get(member['family'], member['family']), label_text, *uses])))
+        parts = [FAMILY.get(member['family'], member['family']), label_text, *uses]
+        web_cfg = member.get('web')
+        if isinstance(web_cfg, dict) and web_cfg.get('default_model'):
+            cap = (web_cfg.get('worker_effort_levels') or [''])[ -1 ]
+            fast_txt = 'Fast 开' if web_cfg.get('fast_mode') else 'Fast 关'
+            parts.append(
+                f"默认 {web_cfg['default_model']} · {web_cfg.get('default_effort', '')}"
+                + (f"（自动最高 {cap} · {fast_txt}）" if cap else f"（{fast_txt}）")
+            )
+        web.append((name(member), ' · '.join(parts)))
     for mid in ids:
         member = team['members'][mid]
         cli = member['cli']
         commands.append((name(member), ' · '.join([command(mid, cli), *cli.get('variants', {})])))
     commands.extend([('浏览器', 'ego-browser'),
                      ('manage.py', 'status · guide · doctor · check · git-preflight · taxonomy · budget · route · terminals'),
-                     ('协作', 'pm · pack-context · sessions · gate · quota · lock')])
+                     ('协作', 'pm · pack-context · sessions · gate · quota'),
+                     ('运行管理', 'monitor 查看进度 · resume 接管原生会话 · cleanup --dry-run 预览过期记录清理'),
+                     ('任务记录', 'pm export-thread 导出任务与验收记录 · route --report 查看首过率与每项交付的净输入成本')])
     skills = sorted(p.parent.name for p in (ROOT / '.agents/skills').glob('*/SKILL.md'))
     return fold('tools', '工具与渠道', {
-        '网页渠道': rows(web) + '<p>视频禁止降级。遇到认证或人工验证，停止并报告。</p>',
-        '命令行': rows(commands) + '<p>大米饭默认只读，deepseek_rw 仅限通过门禁的代码和脚本任务。</p>',
+        '网页渠道': rows(web) + '<p>图片和视频禁止降级。遇到认证或人工验证，停止并报告。</p>',
+        '命令行': rows(commands) + '<p>DeepSeek默认只读，deepseek_rw 仅限通过门禁的代码和脚本任务。</p>',
         '中台工具': tool_rows(), '项目技能': rows((SKILLS.get(key, '项目技能'), key) for key in skills)})
 
 
@@ -340,10 +359,10 @@ def collaboration(team, pm, direct):
     changed -->|是| limit
     changed -->|否| verify
     accepted -->|是| deliveryGate["gate check-delivery 校验交付门禁与 attempt-id"] --> deliver([一次交付：结论、证据、未覆盖]):::mark
-    ''', '任务卡写清目标、边界、产物、验收、停止条件和负责人。用 pm board 核对全部尝试和返工成本。同一文件一人写，PM 不自调 CLI。Gemini.app / Pi 入口小笼包可兼任主写，仍须跨家族只读复核。')
+    ''', '任务卡写清目标、边界、产物、验收、停止条件和负责人。用 pm board 核对进度和返工成本。交付须提供 brief.md、作者日志和复核文件，可用 pm export-thread 导出可选的 thread.md。同一文件一人写，PM 不自调 CLI。Gemini.app / Pi 入口Gemini Pi可兼任主写，仍须跨家族只读复核。')
 
 
-def session_flow(cache_ttl=7):
+def session_flow():
     return flow(f'''
     start([首次派单或切换主会话]) --> claim[声明入口和主会话标识]
     claim --> valid{{声明完整吗？}}
@@ -353,22 +372,22 @@ def session_flow(cache_ttl=7):
     active -->|有| protocol
     valid -->|完整| protocol{{成员支持续接？}}
     protocol -->|否| once
-    protocol -->|是| taskBranch{{"按 task_id 续接？（小笼包必传 task_id）"}}
-    taskBranch -->|小笼包缺 task_id| missingTask[小笼包必传 task_id，拒绝派单]:::mark
+    protocol -->|是| taskBranch{{"按 task_id 续接？（Gemini Pi必传 task_id）"}}
+    taskBranch -->|Gemini Pi缺 task_id| missingTask[Gemini Pi必传 task_id，拒绝派单]:::mark
     taskBranch -->|"换 task_id 或显式 fresh_session=True"| create[新建会话，获取标识]
     taskBranch -->|"同 task_id 续接"| key[按主会话、项目、成员、读写模式与 task_id 分槽]
     key --> bound{{已有原任务会话？}}
     bound -->|无| create
     bound -->|有| resume[原生续接] --> result{{续接结果？}}
     result -->|成功| reuse[复用原会话] --> store
-    result -->|超时或其他失败| failed["同任务续接失败保留原会话并报错（覆盖 Codex / Claude / 小笼包 / 大豆包会话标识）；换 task_id 或显式 fresh_session=True 才新建"]:::mark --> report
+    result -->|超时或其他失败| failed["同任务续接失败保留原会话并报错（覆盖 Codex / Claude / Gemini Pi / Antigravity会话标识）；换 task_id 或显式 fresh_session=True 才新建"]:::mark --> report
     create --> ok{{执行成功？}}
     ok -->|是| store[保存绑定与用量] --> report[返回执行结果]
     ok -->|否| failed
     report --> switchMain{{下次切换主会话？}}
     switchMain -->|不切换| taskBranch
-    switchMain -->|切换| rest["旧绑定休眠，按最后使用时间保留 {DEFAULT_TTL_DAYS} 天（派单结果缓存 {cache_ttl} 天）"] --> claim
-    ''', f'同一绑定串行执行。小笼包必传 task_id；同任务续接失败保留原会话并报错，换 task_id 或显式 fresh_session=True 才新建。按最后使用时间保留 {DEFAULT_TTL_DAYS} 天（派单结果缓存 {cache_ttl} 天）。小笼包和大豆包在派单结果末尾附会话标识。')
+    switchMain -->|切换| rest["旧绑定休眠，按最后使用时间保留 {DEFAULT_TTL_DAYS} 天"] --> claim
+    ''', f'同一绑定串行执行。Gemini Pi必传 task_id；同任务续接失败保留原会话并报错，换 task_id 或显式 fresh_session=True 才新建。按最后使用时间保留 {DEFAULT_TTL_DAYS} 天。Gemini Pi和Antigravity在派单结果末尾附会话标识。')
 
 
 def route_flow(team, owners):
@@ -400,18 +419,14 @@ def route_flow(team, owners):
         channels = routes.get(task, [])
         if not channels:
             continue
-        lines.append(f'kind -->|{TASK[task]}| {task}Role["团队态由小笼包主写 + 跨家族复核"] --> {task}["首选 {channel(channels[0])}"] --> media')
+        lines.append(f'kind -->|{TASK[task]}| {task}Role["团队态由Gemini Pi主写 + 跨家族复核"] --> {task}["首选 {channel(channels[0])}"] --> media')
         others = '、'.join(map(channel, channels[1:]))
-        if others and task == 'video':
-            lines.append(f'{task}Role -->|直接选择合法路径| videoDirect["直接选择 {others}（合法路径）"] --> checkGate')
-            lines.append(f'video -.-> conflict["不可从 {channel(channels[0])} 自动降级至 {others}"]:::mark')
-        if others and task == 'image':
-            lines.append(f'imageAlt["核验备用网页渠道：{others}"] --> checkGate')
+        if others:
+            lines.append(f'{task}Role -->|直接选择| {task}Direct["直接选择 {others}"] --> media')
+            lines.append(f'{task} -.-> conflict{task}["不可从 {channel(channels[0])} 自动降级至 {others}"]:::mark')
     lines.extend(['media{网页渠道状态？}', 'media -->|可用| checkGate',
                   'media -->|认证或人工验证| halt[停止并报告]:::mark',
-                  'media -->|不可用| videoCheck{视频任务？}',
-                  'videoCheck -->|是| forbid[视频禁止降级]:::mark --> halt',
-                  'videoCheck -->|否| ' + ('imageAlt' if len(routes.get('image', [])) > 1 else 'halt'),
+                  'media -->|不可用| forbid[图片和视频禁止降级]:::mark --> halt',
                   'checkGate{可用性和门禁通过？}', 'checkGate -->|否| halt',
                   'checkGate -->|是| execute[执行任务] --> verify[核对结果]'])
     return flow('\n'.join(lines), '审核渠道不是审核顺位。长任务优先异步派单。')
@@ -422,7 +437,7 @@ def model_flow(team):
     lines = ['start([确定任务类型]) --> isPm{PM 主会话？}',
              'isPm -->|是| keep[沿用主会话模型和思考深度]:::mark',
              'isPm -->|否| interactive{交互式续接已有会话？}',
-             'interactive -->|是（Pi 小说除外）| keepInteractive["交互式续接保留原会话模型/深度（Pi 小说除外）"] --> run',
+             'interactive -->|是（长篇叙事任务除外）| keepInteractive["交互式续接保留原会话模型/深度（长篇叙事任务除外）"] --> run',
              'interactive -->|否，或 Pi 小说| worker{接单成员？}']
     rules = []
     for i, mid in enumerate(dict.fromkeys([*ORDER, *members])):
@@ -442,20 +457,21 @@ def model_flow(team):
                   'allowed -->|是| override[指定项优先，其他项按任务匹配] --> matchTask',
                   'custom -->|否| matchTask{未指定项有任务规则？}',
                   'matchTask -->|有| routed[采用任务预设配置]', 'matchTask -->|无| fallback[沿用成员默认预设]',
-                  'routed --> adaptive["按验收账本自动升降一档（小笼包小说创作固定不自适应）"]',
-                  'fallback --> adaptive',
-                  'adaptive --> budget[自动最高 high 且不超过成员上限]',
+                  'routed --> diagnosis["验收历史仅用于只读诊断"]',
+                  'fallback --> diagnosis',
+                  'diagnosis --> budget[自动最高 high 且不超过成员上限]',
                   'budget --> autoModel{gemini-flash？}', 'autoModel -->|是| omit[不传独立思考参数] --> run',
                   'autoModel -->|否| run([按最终配置执行])', 'allowed -->|显式 xhigh 或 max| blocked[无可信授权，中台拒绝]:::mark'])
     return flow('\n'.join(lines),
-                BUDGET_POLICY + '图下表格为各成员常规任务预设值；未显式指定时按验收账本自动升降一档（小笼包小说创作固定不自适应），交互式续接保留原会话模型/深度（Pi 小说除外）。细分任务见成员详情。',
+                BUDGET_POLICY + '图下表格为各成员常规任务预设值；验收历史仅用于只读诊断，交互式续接保留原会话模型/深度（长篇叙事任务除外）。细分任务见成员详情。',
                 '<div class="model-rules">' + ''.join(rules) + '</div>')
 
 
 def value_flow(current=None, total=None, turns=None):
-    stat_label = '会话绑定与续接次数'
-    if current is not None:
-        stat_label = f'当前会话绑定统计：当前 {sum(current.values())} / 累计 {sum(total.values())} 条 · {sum(turns.values())} 轮'
+    cur_cnt = sum((current or {}).values())
+    tot_cnt = sum((total or {}).values())
+    turn_cnt = sum((turns or {}).values())
+    stat_label = f'当前会话绑定统计：当前 {cur_cnt} / 累计 {tot_cnt} 条 · {turn_cnt} 轮'
     return flow(f'''
     cold[重复读取上下文] --> resume[绑定会话，原生续接] --> evidence
     mixed[会话混用或重复调用] --> isolate[分槽隔离，禁止 PM 自调] --> evidence
@@ -464,16 +480,15 @@ def value_flow(current=None, total=None, turns=None):
     evidence{{有哪些证据？}}
     evidence -->|会话绑定统计| stats["{stat_label}"] --> proven[仅反映绑定与续接规模]
     evidence -->|消耗与质量| baseline[同任务对比冷启动与续接用量] --> quality[核对质量和耗时]
-    evidence -->|验收记录| ledger[汇总实测验收与返工账本] --> quality
+    evidence -->|验收记录| ledger["route --report 汇总任务首过率、返修轮次和净输入"] --> quality
     proven --> boundary[可比用量、耗时与验收记录才是收益证据，不承诺节省比例]:::mark
     quality --> boundary
     ''', '会话复用不等于节省用量。可比用量、耗时与验收记录才是收益证据。')
 
 
 def mechanisms(team, owners, pm, direct, current=None, total=None, turns=None):
-    cache_ttl = (team.get('cache') or {}).get('ttl_days', 7)
     return fold('flow', '运行机制', {
-        '团队协作': collaboration(team, pm, direct), '会话绑定': session_flow(cache_ttl),
+        '团队协作': collaboration(team, pm, direct), '会话绑定': session_flow(),
         '任务调度': route_flow(team, owners), '模型与思考深度': model_flow(team),
         '中台价值': value_flow(current, total, turns)})
 
@@ -496,6 +511,11 @@ def advanced(team, guide, ids, entry, pm, current, total, turns):
             routing += f'<h3>{esc(name(members[mid]))} · 模型与思考深度</h3>' + routing_view(cli)
         timeout = cli.get('min_timeout_sec')
         configs.append((name(members[mid]), f'{model} · {level}思考深度' + (f' · 最短超时 {timeout} 秒' if timeout else '')))
+    entry_label = ENTRY.get(entry, '其他入口' if entry else '未声明')
+    stats = [('当前入口', f'{entry_label} · {name(members[pm])} 担任 PM')]
+    for mid in ids:
+        stats.append((name(members[mid]), f'当前 {current[mid]} / 累计 {total[mid]} 条 · {turns[mid]} 轮'))
+    stats.append(('合计', f'当前 {sum(current.values())} / 累计 {sum(total.values())} 条 · {sum(turns.values())} 轮'))
     # Allowlist public configuration. Never embed raw worker records, prompt text or project metadata.
     public = {key: team[key] for key in ('schema_version', 'pm', 'pm_by_main_cli', 'review_candidates', 'channel_routing', 'task_kinds') if key in team}
     public['members'] = {}
@@ -504,56 +524,43 @@ def advanced(team, guide, ids, entry, pm, current, total, turns):
         if mid in ids:
             item['cli'] = {key: member['cli'][key] for key in ('default_model', 'fixed_model', 'default_effort',
                            'model_by_task_kind', 'effort_by_task_kind', 'min_timeout_sec') if key in member['cli']}
+        elif isinstance(member.get('web'), dict):
+            item['web'] = {key: member['web'][key] for key in ('default_model', 'default_effort',
+                           'worker_effort_levels', 'fast_mode', 'model_by_task_kind',
+                           'effort_by_task_kind', 'task_profiles') if key in member['web']}
         public['members'][mid] = item
     summaries = {'dispatch': '先查可用性，再声明主会话。团队任务只指定一位主写。',
                  'gates': '不得自审或同家族互审。PM 兜底主写需要授权和证据。',
                  'autonomy': '只读检查可直接执行；提交、推送和发布须单独授权。',
                  'delivery': '说明结论、分工、验证证据与未覆盖项。',
                  'references': '公域内容按平台规范调研与审稿。',
-                 'session-binding': f'切换主会话时重新声明，按最后使用时间保留 {DEFAULT_TTL_DAYS} 天（结果缓存 {(team.get("cache") or {}).get("ttl_days", 7)} 天）。'}
+                 'session-binding': f'切换主会话时重新声明，按最后使用时间保留 {DEFAULT_TTL_DAYS} 天。'}
     sections = guide.get('sections', [])
     guide_rows = [(s['title'], summaries.get(s.get('id'), f'{len(s["items"])} 条规则')) for s in sections]
-    raw = {'team': public, 'guide': {'sections': [s['title'] for s in sections]}}
-    tabs = {
+    raw = {'team': public, 'guide': {'sections': [s['title'] for s in sections]},
+           'bindings': {'current': sum(current.values()), 'total': sum(total.values()), 'turns': sum(turns.values())}}
+    return fold('advanced', '高级配置', {
         '团队配置': '<div class="split"><div><h3>入口与 PM</h3>' + rows(config) + '</div><div><h3>接单默认值</h3>' + rows(configs) + '</div></div>' + routing,
-        '协作指南': rows(guide_rows),
-    }
-    if current is not None:
-        entry_label = ENTRY.get(entry, '其他入口' if entry else '未声明')
-        stats = [('当前入口', f'{entry_label} · {name(members[pm])} 担任 PM')]
-        for mid in ids:
-            stats.append((name(members[mid]), f'当前 {current[mid]} / 累计 {total[mid]} 条 · {turns[mid]} 轮'))
-        counts = {'current': sum(current.values()), 'total': sum(total.values()), 'turns': sum(turns.values())}
-        stats.append(('合计', f'当前 {counts["current"]} / 累计 {counts["total"]} 条 · {counts["turns"]} 轮'))
-        tabs['会话记录'] = rows(stats)
-        raw['bindings'] = counts
-    tabs['配置 JSON'] = '<pre>' + esc(json.dumps(raw, ensure_ascii=False, indent=2)) + '</pre>'
-    return fold('advanced', '高级配置', tabs)
+        '协作指南': rows(guide_rows), '会话记录': rows(stats),
+        '原始 JSON': '<p>脱敏摘录，仅展示公开配置和会话统计。</p><pre>' + esc(json.dumps(raw, ensure_ascii=False, indent=2)) + '</pre>'})
 
 
 def render_html(team: dict[str, Any], guide: dict[str, Any], bindings: dict[str, Any], *,
                 generated: str | None = None, cooldowns: dict[str, Any] | None = None,
-                now: datetime | None = None, public: bool = False,
-                member_assets: str = 'assets/members',
-                mermaid_src: str = '../tools/vendor/mermaid.min.js') -> str:
+                now: datetime | None = None) -> str:
     members = team['members']
+    if cooldowns is None:
+        cooldowns = load_cooldowns(now)
     ids = [mid for mid in dict.fromkeys([*ORDER, *members]) if members.get(mid, {}).get('cli')]
     owners = channel_owners(members)
-    if public:
-        entry, current, total, turns = '', None, None, None
-        pm, cooldowns = team['pm'], {}
-    else:
-        entry, current, total, turns = session_summary(bindings, owners)
-        pm = resolve_active_pm(team, main_cli=entry)
-        if cooldowns is None:
-            cooldowns = load_cooldowns(now)
+    entry, current, total, turns = session_summary(bindings, owners)
+    pm = resolve_active_pm(team, main_cli=entry)
     direct = team.get('policies', {}).get('pm_direct_author_by_main_cli', {}).get(entry) == pm
-    cards, panels = member_views(team, ids, pm, direct, current, total, cooldowns, member_assets)
+    cards, panels = member_views(team, ids, pm, direct, current, total, cooldowns)
     folds = tools_view(team, ids, cooldowns) + mechanisms(team, owners, pm, direct, current, total, turns)
     folds += advanced(team, guide, ids, entry, pm, current, total, turns)
     return Template(TEMPLATE.read_text(encoding='utf-8')).substitute(
-        generated=esc(generated or datetime.now().strftime('%Y-%m-%d %H:%M:%S')), cards=cards, panels=panels,
-        folds=folds, mermaid_src=esc(mermaid_src))
+        generated=esc(generated or datetime.now().strftime('%Y-%m-%d %H:%M:%S')), cards=cards, panels=panels, folds=folds)
 
 
 def load_bindings():
@@ -589,32 +596,15 @@ def main() -> int:
     parser.add_argument('--check', action='store_true', help='verify report without writing')
     args = parser.parse_args()
     output = Path(args.out)
-    root = ROOT.resolve()
-    docs = root / 'docs'
-    output_dir = output.parent.resolve()
-    public = output_dir.is_relative_to(docs.resolve())
-    mermaid = (docs if public else root / 'tools') / 'vendor/mermaid.min.js'
-    render_options = {
-        'public': public,
-        'member_assets': Path(os.path.relpath(docs / 'assets/members', output_dir)).as_posix(),
-        'mermaid_src': Path(os.path.relpath(mermaid, output_dir)).as_posix(),
-    }
     try:
-        team, guide = load_team(TEAM_PATH), load_guide(GUIDE_PATH)
-        if public:
-            art = [docs / 'assets/members' / f'{mid}.svg'
-                   for mid in ORDER if team['members'].get(mid, {}).get('cli')]
-            for asset in [mermaid, *art]:
-                if not asset.is_file():
-                    raise ValueError(f'公开页面缺少本地资源：{asset.relative_to(docs)}')
-        bindings = {} if public else load_bindings()
+        team, guide, bindings = load_team(TEAM_PATH), load_guide(GUIDE_PATH), load_bindings()
         if args.check:
             saved = output.read_text(encoding='utf-8')
             stamp = re.search(r'<time>(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)</time>', saved)
-            if not stamp or saved != render_html(team, guide, bindings, generated=stamp[1], **render_options):
+            if not stamp or saved != render_html(team, guide, bindings, generated=stamp[1]):
                 raise ValueError('报告需要更新')
         else:
-            atomic_write(output, render_html(team, guide, bindings, **render_options))
+            atomic_write(output, render_html(team, guide, bindings))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError) as exc:
         print(f'共事录：{exc}', file=sys.stderr)
         return 1

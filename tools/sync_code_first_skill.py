@@ -62,6 +62,45 @@ def _format_paused_members(members: dict[str, Any]) -> str:
     return "、".join(items) if items else "无"
 
 
+def _format_low_quota_members(members: dict[str, Any]) -> str:
+    items: list[str] = []
+    for member_id, info in members.items():
+        if not isinstance(info, dict) or info.get("quota_status") != "low":
+            continue
+        name = str(info.get("name") or "").strip()
+        note = str(info.get("quota_note") or "").strip()
+        if name and note:
+            items.append(f"`{member_id}`（{name}：{note}）")
+        elif name:
+            items.append(f"`{member_id}`（{name}）")
+        elif note:
+            items.append(f"`{member_id}`（{note}）")
+        else:
+            items.append(f"`{member_id}`")
+    return "、".join(items) if items else "无"
+
+
+def _format_pm_direct_author(policies: dict[str, Any], members: dict[str, Any]) -> str:
+    direct = policies.get("pm_direct_author_by_main_cli")
+    if not isinstance(direct, dict) or not direct:
+        return "无"
+    grouped: dict[str, list[str]] = {}
+    for entry, pm_id in direct.items():
+        if not isinstance(entry, str) or not isinstance(pm_id, str):
+            continue
+        grouped.setdefault(pm_id, []).append(entry)
+    items: list[str] = []
+    for pm_id, entries in grouped.items():
+        info = members.get(pm_id)
+        name = str(info.get("name") or "").strip() if isinstance(info, dict) else ""
+        entry_text = "/".join(f"`{entry}`" for entry in entries)
+        if name:
+            items.append(f"`{pm_id}`（{name}，入口 {entry_text}）")
+        else:
+            items.append(f"`{pm_id}`（入口 {entry_text}）")
+    return "、".join(items) if items else "无"
+
+
 def _format_review_candidates(candidates: list[Any], members: dict[str, Any]) -> str:
     items: list[str] = []
     for candidate in candidates:
@@ -69,15 +108,61 @@ def _format_review_candidates(candidates: list[Any], members: dict[str, Any]) ->
         info = members.get(member_id)
         if isinstance(info, dict) and info.get("paused") is True:
             items.append(f"`{member_id}`（暂停）")
+        elif isinstance(info, dict) and info.get("quota_status") == "low":
+            items.append(f"`{member_id}`（额度偏紧）")
         else:
             items.append(f"`{member_id}`")
     return "、".join(items) if items else "无"
+
+
+def _format_web_channel_configs(members: dict[str, Any]) -> str:
+    items: list[str] = []
+    for member_id, info in members.items():
+        if not isinstance(info, dict) or info.get("paused") is True:
+            continue
+        web = info.get("web")
+        if not isinstance(web, dict):
+            continue
+        default_model = str(web.get("default_model") or "").strip()
+        default_effort = str(web.get("default_effort") or "").strip()
+        worker_levels = web.get("worker_effort_levels") or []
+        cap = str(worker_levels[-1]).strip() if isinstance(worker_levels, list) and worker_levels else ""
+        fast_label = "开" if web.get("fast_mode") else "关"
+        profiles = web.get("task_profiles") if isinstance(web.get("task_profiles"), dict) else {}
+        profile_parts: list[str] = []
+        for pkey, prow in profiles.items():
+            if not isinstance(prow, dict):
+                continue
+            pmodel = str(prow.get("model") or "").strip()
+            peffort = str(prow.get("effort") or "").strip()
+            if pkey != "image_default" and pmodel and peffort:
+                profile_parts.append(f"`{pkey}`→`{pmodel}`/`{peffort}`")
+        summary = f"`{member_id}`（默认 `{default_model}` / `{default_effort}`"
+        if cap:
+            summary += f"，自动封顶 `{cap}`"
+        summary += f"，`Fast` {fast_label}"
+        if profile_parts:
+            summary += "；分档：" + "、".join(profile_parts)
+        summary += "）"
+        items.append(summary)
+    return "；".join(items)
+
+
+def _format_skip_policy(policies: dict[str, Any]) -> str:
+    allowed = policies.get("skip_member_only_when")
+    states = allowed if isinstance(allowed, list) and allowed else ["paused", "cooldown"]
+    labels = {"paused": "`paused`（已停用）", "cooldown": "`cooldown`（额度耗尽冷却中）"}
+    rendered = " 或 ".join(labels.get(str(s), f"`{s}`") for s in states)
+    fix_flag = policies.get("fix_on_error", True)
+    suffix = "；遇工具/超时/脚本异常一律先定位修复，禁止绕开成员" if fix_flag else ""
+    return f"仅允许在成员 {rendered} 时不调度{suffix}"
 
 
 def render_team_routing_block(team: dict[str, Any]) -> str:
     """Render the auto-generated TEAM_ROUTING markdown block from team.json data."""
     pm_id = str(team.get("pm") or "").strip()
     members = team.get("members") if isinstance(team.get("members"), dict) else {}
+    policies = team.get("policies") if isinstance(team.get("policies"), dict) else {}
     review_candidates = (
         team.get("review_candidates")
         if isinstance(team.get("review_candidates"), list)
@@ -96,11 +181,21 @@ def render_team_routing_block(team: dict[str, Any]) -> str:
         f"- **默认 PM**：{_format_pm(pm_id, members)}",
         f"- **活跃成员**：{_format_active_members(members)}",
         f"- **当前暂停成员**：{_format_paused_members(members)}",
+        f"- **额度偏紧成员（省着用）**：{_format_low_quota_members(members)}",
+        f"- **主会话 PM 可直接接手（仍须跨家族复核）**：{_format_pm_direct_author(policies, members)}",
+        f"- **不调度硬边界（`fix_on_error` / `gate check-skip`）**：{_format_skip_policy(policies)}",
         f"- **审阅候选（`review_candidates`）**：{_format_review_candidates(review_candidates, members)}",
+    ]
+
+    web_configs = _format_web_channel_configs(members)
+    if web_configs:
+        lines.append(f"- **网页渠道模型与思考深度**：{web_configs}")
+
+    lines.extend([
         "",
         "| `task_kind` | 路由通道（`channel_routing`） |",
         "| --- | --- |",
-    ]
+    ])
 
     for task_kind, channels in channel_routing.items():
         if isinstance(channels, list) and channels:

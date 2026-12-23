@@ -19,16 +19,17 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 import manage
-from cowork import budget, cli, config, dispatch, gate, quota, reviews, sessions
+from cowork import budget, cli, config, dispatch, gate, monitor, quota, reviews, sessions
 
 
 _SESSION_TMP = tempfile.TemporaryDirectory()
 _SESSION_PATCH = None
 _USAGE_PATCH = None
+_MONITOR_PATCH = None
 
 
 def setUpModule():
-    global _SESSION_PATCH, _USAGE_PATCH
+    global _SESSION_PATCH, _USAGE_PATCH, _MONITOR_PATCH
     _SESSION_PATCH = patch.object(
         sessions, "BINDINGS_FILE", Path(_SESSION_TMP.name) / "sessions" / "bindings.json"
     )
@@ -37,9 +38,15 @@ def setUpModule():
         budget, "LEDGER_FILE", Path(_SESSION_TMP.name) / "usage" / "ledger.jsonl"
     )
     _USAGE_PATCH.start()
+    _MONITOR_PATCH = patch.object(
+        monitor, "MONITOR_DIR", Path(_SESSION_TMP.name) / "monitor"
+    )
+    _MONITOR_PATCH.start()
 
 
 def tearDownModule():
+    if _MONITOR_PATCH is not None:
+        _MONITOR_PATCH.stop()
     if _USAGE_PATCH is not None:
         _USAGE_PATCH.stop()
     if _SESSION_PATCH is not None:
@@ -63,6 +70,12 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> None:
 
 
 class PausedMemberHardGateTests(unittest.TestCase):
+    def test_retired_channels_are_rejected_even_with_fallback(self):
+        for kind in gate.KINDS:
+            for channel in ("local_qwen_image", "gemini_web"):
+                with self.subTest(kind=kind, channel=channel), self.assertRaisesRegex(ValueError, "unknown channel"):
+                    gate.check_dispatch(task_kind=kind, channel=channel, fallback_reason="quota_exhausted")
+
     def test_live_team_json_pauses_claude_and_blocks_gates(self) -> None:
         raw = json.loads(config.TEAM_FILE.read_text(encoding="utf-8"))
         live_paused = raw["members"]["claude"].get("paused") is True
@@ -115,10 +128,10 @@ class PausedMemberHardGateTests(unittest.TestCase):
              patch.object(dispatch, "load_team", return_value=paused), \
              patch.object(dispatch.subprocess, "run") as run_mock:
             for member in ("claude", "claude_adb"):
-                res = dispatch.dispatch_cli(member, "implement feature", reviewer="deepseek", task_kind="code")
+                res = dispatch.dispatch_cli(member, "implement feature", reviewer="deepseek", task_kind="code", task_profile="development")
                 self.assertIn("[ERROR]", res)
                 self.assertTrue("is paused" in res or "已暂停" in res, res)
-            deepseek_res = dispatch.dispatch_deepseek("review diff", author="claude", task_kind="doc_review")
+            deepseek_res = dispatch.dispatch_deepseek("review diff", author="claude", task_kind="doc_review", task_profile="doc_review")
             self.assertIn("[ERROR]", deepseek_res)
             self.assertIn("is paused", deepseek_res)
             run_mock.assert_not_called()
@@ -128,13 +141,14 @@ class PausedMemberHardGateTests(unittest.TestCase):
              patch.object(config, "load_team", return_value=paused), \
              patch.object(dispatch, "load_team", return_value=paused), \
              patch.object(reviews, "database") as db_mock, patch.object(reviews.subprocess, "Popen") as popen_mock:
-            job_res = reviews.start_job("cli", member="claude", prompt="implement", reviewer="deepseek", task_kind="code")
+            job_res = reviews.start_job("cli", member="claude", prompt="implement", reviewer="deepseek", task_kind="code", task_profile="development")
             self.assertIn("error", job_res)
             self.assertTrue("is paused" in job_res["error"] or "已暂停" in job_res["error"], job_res)
             db_mock.assert_not_called()
             popen_mock.assert_not_called()
 
         unpaused = copy.deepcopy(paused)
+        unpaused["policies"]["headless_allowed_members"] = ["claude", "deepseek"]
         unpaused["members"]["claude"].pop("paused", None)
         unpaused["members"]["claude"].pop("paused_reason", None)
         final_deepseek = json.dumps({"type": "final", "reason": {"kind": "completed"}, "text": "PASS"})
@@ -155,19 +169,19 @@ class PausedMemberHardGateTests(unittest.TestCase):
                  Mock(returncode=0, stdout=final_deepseek + "\n", stderr=""),
              ]) as run_mock:
             self.assertEqual(
-                dispatch.dispatch_cli("claude", "implement feature", reviewer="deepseek", task_kind="code", terminal=False),
+                dispatch.dispatch_cli("claude", "implement feature", reviewer="deepseek", task_kind="code", task_profile="development", terminal=False),
                 "cli_ok",
             )
             self.assertEqual(
-                dispatch.dispatch_cli("claude_adb", "implement feature", reviewer="deepseek", task_kind="code", terminal=False),
+                dispatch.dispatch_cli("claude_adb", "implement feature", reviewer="deepseek", task_kind="code", task_profile="development", terminal=False),
                 "adb_ok",
             )
             self.assertEqual(
-                dispatch.dispatch_deepseek("review diff", author="claude", task_kind="doc_review", terminal=False),
+                dispatch.dispatch_deepseek("review diff", author="claude", task_kind="doc_review", task_profile="doc_review", terminal=False),
                 "PASS",
             )
             self.assertEqual(run_mock.call_count, 3)
-            started = reviews.start_job("cli", member="claude", prompt="implement", reviewer="deepseek", task_kind="code")
+            started = reviews.start_job("cli", member="claude", prompt="implement", reviewer="deepseek", task_kind="code", task_profile="development")
             self.assertIn("job_id", started)
             self.assertNotIn("error", started)
             self.assertEqual(popen_mock.call_count, 1)
@@ -223,7 +237,7 @@ class ManageVenvReexecTests(unittest.TestCase):
                     called_argv = execv_mock.call_args[0][1]
                     self.assertEqual(called_argv[-2:], [cmd, "--json"])
 
-        for cmd in ("status", "git-preflight"):
+        for cmd in ("status", "git-preflight", "route", "pm"):
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("COWORK_NO_REEXEC", None)
                 with patch.object(manage.sys, "prefix", "/usr/local"), \
@@ -239,7 +253,10 @@ class ManageVenvReexecTests(unittest.TestCase):
             self.assertEqual(execv_mock.call_count, 0)
 
     def test_system_python_doctor_reexecs_to_venv_without_type_error(self) -> None:
-        sys_py = Path("/usr/bin/python3")
+        has_venv = (ROOT / "tools" / ".venv" / "bin" / "python").is_file()
+        sys_py = Path("/usr/bin/python3") if has_venv else Path(sys.executable)
+        if not sys_py.is_file():
+            sys_py = Path(sys.executable)
         if not sys_py.is_file():
             sys_py = Path(sys.executable)
         env = dict(os.environ)
@@ -255,8 +272,7 @@ class ManageVenvReexecTests(unittest.TestCase):
         payload = json.loads(proc.stdout)
         self.assertIn("python", payload)
         major, minor = (int(x) for x in payload["python"].split(".")[:2])
-        minimum = (3, 10) if (ROOT / "tools" / ".venv" / "bin" / "python").is_file() else (3, 9)
-        self.assertGreaterEqual((major, minor), minimum)
+        self.assertGreaterEqual((major, minor), (3, 10))
         self.assertNotIn("TypeError", proc.stdout + proc.stderr)
 
 
@@ -269,7 +285,6 @@ class GitPreflightTests(unittest.TestCase):
         (root / "tools").mkdir()
         (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
         _git(root, "add", "src/app.py", env=env)
-        _git(root, "commit", "-m", "init", env=env)
         return env
 
     def test_clean_and_untracked_core_files(self) -> None:

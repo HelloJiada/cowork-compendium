@@ -17,8 +17,19 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from . import budget, dispatch, gate, locks, quota, router, sessions, terminal as terminal_io
-from .config import DEEPSEEK_PATCH_DIR, ROOT, STATE_DIR, TEAM_FILE, load_guide, load_team, resolve_active_pm, resolve_main_cli
+from . import budget, dispatch, gate, monitor, quota, router, sessions, terminal as terminal_io
+from .pill import manager as pill_manager
+from .config import (
+    DEEPSEEK_PATCH_DIR,
+    ROOT,
+    STATE_DIR,
+    TEAM_FILE,
+    load_guide,
+    load_team,
+    resolve_active_pm,
+    resolve_main_cli,
+    resolve_member_id,
+)
 from .taxonomy import taxonomy_payload
 
 
@@ -101,6 +112,16 @@ def workspace_fingerprint(root: Path = ROOT) -> dict[str, Any] | None:
         return None
 
 
+def _format_low_quota_note(info: dict[str, Any]) -> str:
+    reason = str(info.get("reason") or "").strip()
+    reset_at = info.get("reset_at")
+    if isinstance(reset_at, str) and reset_at.strip():
+        if reason and reset_at not in reason:
+            return f"{reason}（预计刷新：{reset_at}）"
+        return reason or f"预计刷新：{reset_at}"
+    return reason
+
+
 def status(main_cli: str | None = None, main_session_id: str | None = None) -> dict[str, Any]:
     team = load_team()
     databases: dict[str, Any] = {}
@@ -113,16 +134,44 @@ def status(main_cli: str | None = None, main_session_id: str | None = None) -> d
         for ident, cfg in team["members"].items()
         if cfg.get("paused") is True
     }
+    quota_snap = quota.list_cooldowns(prune=False)
+    active_cooldowns = quota_snap.get("active") if isinstance(quota_snap.get("active"), dict) else {}
+    dynamic_low = quota_snap.get("low_quota") if isinstance(quota_snap.get("low_quota"), dict) else {}
+    low_map = quota.effective_low_quota(team, dynamic_low=dynamic_low)
+    low_quota_members = {ident: _format_low_quota_note(info) for ident, info in low_map.items()}
+    members_availability = quota.member_availability(
+        team, cooldowns=active_cooldowns, dynamic_low=dynamic_low,
+    )
+    routing_live = quota.live_routing(team, availability=members_availability)
+    review_live = quota.live_review_candidates(team, availability=members_availability)
+    entry = resolve_main_cli(main_cli, main_session_id)
+    active_pm = resolve_active_pm(team, main_cli=entry)
+    pm_direct_author_enabled = (
+        team.get("policies", {}).get("pm_direct_author_by_main_cli", {}).get(entry) == active_pm
+    )
+    avoid_window_members = {
+        ident: info["avoid_window"]
+        for ident, info in members_availability.items()
+        if isinstance(info.get("avoid_window"), dict)
+    }
     return {
         "ok": True,
         "schema_version": team.get("schema_version", 2),
         "config": str(TEAM_FILE),
         "member_count": len(team["members"]),
-        "pm": resolve_active_pm(team, main_cli=resolve_main_cli(main_cli, main_session_id)),
+        "pm": active_pm,
+        "pm_direct_author_enabled": pm_direct_author_enabled,
+        "fix_on_error": bool(team.get("policies", {}).get("fix_on_error", True)),
+        "skip_member_only_when": list(team.get("policies", {}).get("skip_member_only_when") or ["paused", "cooldown"]),
         "paused_members": paused_members,
+        "low_quota_members": low_quota_members,
+        "avoid_window_members": avoid_window_members,
+        "members": members_availability,
+        "live_routing": routing_live,
+        "live_review_candidates": review_live,
         "databases": databases,
-        "locks": locks.list_locks(team=team)["pools"],
-        "quota_cooldowns": quota.list_cooldowns(prune=False)["active"],
+        "locks": {},
+        "quota_cooldowns": active_cooldowns,
     }
 
 
@@ -570,21 +619,19 @@ def pack_context(
 def _gate_error_hint(cmd: str | None, reason: str) -> str:
     text = reason.lower()
     if "is paused" in text or "已暂停" in text:
-        return "该成员当前在 config/team.json 中处于暂停状态；请改派其他可用成员，或待用户批准后解除 paused。"
+        return "该成员当前在 config/team.json 中处于暂停状态；请改派其他可用成员，或待 Maintainer 批准后解除 paused。"
     if "verification evidence" in text:
         return "重新运行验证，把通过的 JSON 写入非空常规文件（不要用软链），再通过 --verify-evidence 传入。"
     if "authentication or captcha" in text:
-        return "暂停降级和切池，先解决认证或验证码问题。"
+        return "停止派单并报告认证或验证码问题。"
     if "same-family" in text or "author and reviewer must differ" in text:
         return "更换为与主写者不同且跨家族的审者。"
     if "pm author" in text:
         return "改由非 PM 成员主写；确需降级时提供非空原因及证据文件。"
     if "web-first review" in text:
         return "提供匹配作者、任务 ID、冻结文件及其哈希的有效 Web JSON 回执。"
-    if "json evidence required" in text:
-        return "提供所需的 Google Flow / ChatGPT Web 不可用或额度耗尽 JSON 证据。"
-    if "fallback reason required" in text:
-        return "优先使用可用网页通道；确需降级时提供允许的原因与对应证据。"
+    if "does not permit fallback" in text:
+        return "图片和视频仅允许直接选择 Google Flow 或 ChatGPT Web，禁止降级。"
     if "known members" in text or "unknown task kind" in text or "invalid choice" in text:
         return "核对成员名称及任务类型，并使用命令 --help 中列出的有效值。"
     return f"检查 {cmd or 'gate'} 的参数和证据文件，运行对应命令 --help 后重试。"
@@ -609,8 +656,6 @@ def _build_gate_parser() -> Parser:
             p.add_argument("--platform", choices=gate.PLATFORMS, default="generic")
             p.add_argument("--task-kind", required=True, choices=gate.KINDS)
             p.add_argument("--web-receipt")
-            p.add_argument("--google-flow-evidence")
-            p.add_argument("--chatgpt-web-evidence")
             p.add_argument("--require-matching-fingerprint", action="store_true")
             p.add_argument("--task-id", help="Defaults to the task directory name unless attempt-id is supplied")
             p.add_argument("--attempt-id", help="Exact dispatch attempt for acceptance attribution")
@@ -621,8 +666,6 @@ def _build_gate_parser() -> Parser:
     d.add_argument("--task-kind", required=True, choices=gate.KINDS)
     d.add_argument("--channel", required=True, choices=gate.ALL_DISPATCH_CHANNELS)
     d.add_argument("--fallback-reason", choices=gate.FALLBACK_REASONS)
-    d.add_argument("--chatgpt-web-evidence")
-    d.add_argument("--google-flow-evidence")
     d.add_argument("--context-file")
     d.add_argument("--require-context-if-exists")
 
@@ -633,33 +676,13 @@ def _build_gate_parser() -> Parser:
     r.add_argument("--reviewer-family", required=True)
     r.add_argument("--web-receipt")
     r.add_argument("--fallback-reason")
-    r.add_argument("--google-flow-evidence")
-    r.add_argument("--chatgpt-web-evidence")
     r.add_argument("--expected-task-id")
     r.add_argument("--expected-frozen-file")
 
+    s = sub.add_parser("check-skip")
+    s.add_argument("--member", required=True)
+
     return parser
-
-
-def _build_lock_parser() -> Parser:
-    parser = Parser(prog="cowork lock")
-    sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
-    sub.add_parser("status")
-    acq = sub.add_parser("acquire", description="Acquire an exclusive Web pool lock.")
-    acq.add_argument("--pool", required=True)
-    acq.add_argument("--owner", required=True)
-    acq.add_argument("--task-id", required=True)
-    acq.add_argument("--dry-run", action="store_true", help="Check current availability without creating or reserving a lock")
-    rel = sub.add_parser("release")
-    rel.add_argument("--pool", required=True)
-    rel.add_argument("--owner")
-    rel.add_argument("--force", action="store_true")
-    rel.add_argument("--reclaim-stale", action="store_true")
-    rel.add_argument("--dry-run", action="store_true")
-    return parser
-
-
-_LOCK_PARSER = _build_lock_parser()
 
 
 def _build_quota_parser() -> Parser:
@@ -672,6 +695,12 @@ def _build_quota_parser() -> Parser:
     set_parser.add_argument("--reason", default="")
     clear_parser = sub.add_parser("clear")
     clear_parser.add_argument("--member", required=True)
+    low_parser = sub.add_parser("low")
+    low_parser.add_argument("--member", required=True)
+    low_parser.add_argument("--reason", default="")
+    low_parser.add_argument("--reset-at", default=None)
+    clear_low_parser = sub.add_parser("clear-low")
+    clear_low_parser.add_argument("--member", required=True)
     return parser
 
 
@@ -686,8 +715,12 @@ def quota_main(argv: list[str] | None = None) -> int:
             result = quota.list_cooldowns()
         elif command == "set":
             result = quota.set_cooldown(**args)
-        else:
+        elif command == "clear":
             result = quota.clear_cooldown(**args)
+        elif command == "low":
+            result = quota.set_low_quota(**args)
+        else:
+            result = quota.clear_low_quota(**args)
     except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
         result = {"ok": False, "reason": str(exc)}
     print(json.dumps(result, ensure_ascii=False))
@@ -706,33 +739,14 @@ def gate_main(argv: list[str] | None = None) -> int:
             result = gate.check_delivery(**args)
         elif cmd == "check-dispatch":
             result = gate.check_dispatch(**args)
+        elif cmd == "check-skip":
+            result = gate.check_skip_member(**args)
         else:
             args["web_receipt_path"] = args.pop("web_receipt")
             result = gate.check_review(**args)
     except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
         result = {"ok": False, "severity": "S2", "reason": str(exc),
                   "hint": _gate_error_hint(cmd, str(exc))}
-    print(json.dumps(result, ensure_ascii=False))
-    return 0 if result["ok"] else 1
-
-
-def lock_main(argv: list[str] | None = None) -> int:
-    try:
-        parser = _LOCK_PARSER
-        args = parser.parse_args(argv)
-        if args.command == "status":
-            result = locks.list_locks()
-        elif args.command == "acquire":
-            result = locks.acquire_lock(args.pool, args.owner, args.task_id, dry_run=args.dry_run)
-            if not result["ok"]:
-                result["hint"] = "运行 lock status 查看持锁人和任务；确认该池空闲后再申请。"
-        else:
-            result = locks.release_lock(args.pool, owner=args.owner, force=args.force, dry_run=args.dry_run, reclaim_stale=args.reclaim_stale)
-            if not result["ok"]:
-                result["hint"] = "运行 lock status 核对持锁人，用正确的 --owner 预演释放。"
-    except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
-        result = {"ok": False, "reason": str(exc),
-                  "hint": "运行 lock <子命令> --help 核对参数和池名；若为文件错误，检查锁目录路径和权限。"}
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["ok"] else 1
 
@@ -846,6 +860,246 @@ def sessions_main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _monitor_payload(args: argparse.Namespace) -> dict[str, Any]:
+    if type(args.limit) is not int or args.limit < 1:
+        raise ValueError("--limit 必须是正整数")
+    if isinstance(args.interval, bool) or args.interval <= 0:
+        raise ValueError("--interval 必须是正数")
+    window = None
+    if args.open or args.dry_run:
+        window = monitor.open_monitor_window(
+            interval=args.interval,
+            dry_run=bool(args.dry_run),
+        )
+    runs = monitor.list_runs(active_only=bool(args.active), limit=args.limit)
+    result: dict[str, Any] = {
+        "ok": True,
+        "runs": runs,
+        "text": monitor.format_runs(runs),
+    }
+    if window is not None:
+        result["window"] = window
+        if window.get("ok") is False:
+            result["ok"] = False
+    return result
+
+
+def _monitor_follow(args: argparse.Namespace) -> int:
+    if type(args.limit) is not int or args.limit < 1:
+        raise ValueError("--limit 必须是正整数")
+    if isinstance(args.interval, bool) or args.interval <= 0:
+        raise ValueError("--interval 必须是正数")
+    window = None
+    if args.open or args.dry_run:
+        window = monitor.open_monitor_window(
+            interval=args.interval,
+            dry_run=bool(args.dry_run),
+        )
+        if not args.json:
+            if window.get("dry_run"):
+                print(
+                    f"[dry-run] monitor window session={window.get('session')} "
+                    f"command={window.get('command')}",
+                    flush=True,
+                )
+            elif window.get("ok") is False:
+                print(f"[ERROR] {window.get('error')}", flush=True)
+    try:
+        while True:
+            runs = monitor.list_runs(active_only=bool(args.active), limit=args.limit)
+            text = monitor.format_runs(runs)
+            if args.json:
+                payload: dict[str, Any] = {"ok": True, "runs": runs, "text": text}
+                if window is not None:
+                    payload["window"] = window
+                print(json.dumps(payload, ensure_ascii=False), flush=True)
+            else:
+                print(text, flush=True)
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        return 0
+
+
+def _resume_executable(protocol: str, record: dict[str, Any], team: dict[str, Any]) -> str | None:
+    if protocol == "deepseek":
+        try:
+            spec = dispatch._deepseek_spec(team)
+            executable = dispatch.resolve_bin(spec["executable"], default_path=spec["default_path"])
+            if not executable and spec.get("fallback_executable"):
+                executable = dispatch.resolve_bin(spec["fallback_executable"])
+            return executable or spec.get("default_path") or "ds"
+        except Exception:
+            return "ds"
+    specs = dispatch._cli_specs(team)
+    member = record.get("worker") or record.get("member")
+    spec = specs.get(member) if isinstance(member, str) else None
+    if spec is None:
+        for key in (record.get("member"), record.get("worker_member"), record.get("worker")):
+            if isinstance(key, str) and key in specs:
+                spec = specs[key]
+                break
+    if spec is None:
+        canonical = record.get("worker_member") or record.get("member")
+        for candidate in specs.values():
+            if candidate.get("member_id") == canonical:
+                spec = candidate
+                break
+    if spec is not None:
+        executable = dispatch.resolve_bin(spec["executable"], default_path=spec["default_path"])
+        return executable or spec["executable"]
+    return {
+        "codex": "codex", "claude": "claude", "pi": "pi",
+        "agy": "agy", "quick": "xiaohanbao", "grok": "grok",
+        "doubao": "doubao", "codebuddy": "codebuddy",
+    }.get(protocol)
+
+
+def _record_matches_member(
+    row: dict[str, Any],
+    names: set[str],
+    canonical: str | None,
+    team: dict[str, Any],
+) -> bool:
+    for field in ("member", "worker", "worker_member"):
+        value = row.get(field)
+        if not isinstance(value, str):
+            continue
+        if value in names:
+            return True
+        if canonical:
+            try:
+                if resolve_member_id(value, team) == canonical:
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
+def resume_task(task_id: str, *, member: str | None = None, dry_run: bool = False) -> dict[str, Any]:
+    normalized = sessions.normalize_task_id(task_id)
+    if normalized is None:
+        raise ValueError("--task-id 不能为空")
+    rows = sessions.list_task_sessions(task_id=normalized)
+    if not rows:
+        raise ValueError(f"未找到任务会话: {normalized}")
+    team = load_team()
+    if member:
+        canonical = None
+        try:
+            canonical = resolve_member_id(member, team)
+        except ValueError:
+            canonical = None
+        names = {member}
+        if canonical:
+            names.add(canonical)
+        rows = [
+            row for row in rows
+            if _record_matches_member(row, names, canonical, team)
+        ]
+        if not rows:
+            raise ValueError(f"任务 {normalized} 未找到成员 {member} 的会话")
+    record = rows[0]
+    protocol = record.get("protocol")
+    if protocol not in (
+        "codex", "deepseek", "claude", "pi", "agy", "quick", "grok",
+        "doubao", "codebuddy",
+    ):
+        raise ValueError(f"任务 {normalized} 的会话协议不支持交互接管: {protocol!r}")
+    session_id = record.get("session_id")
+    if record.get("status") == "invalid":
+        raise ValueError(f"任务 {normalized} 的会话已失效: {record.get('last_error') or '无有效 ID'}")
+    if not sessions.is_valid_session_id(session_id):
+        raise ValueError(f"任务 {normalized} 的会话 ID 无效: {session_id!r}")
+    if protocol == "quick":
+        raise ValueError(
+            f'任务 {normalized} 的 quick 会话不支持交互终端接管；'
+            f'请直接使用 xiaohanbao --conversation-id {session_id} "..." '
+            f'或通过 dispatch_cli("xiaohanbao", ..., task_id=...) 续接'
+        )
+    cwd = record.get("cwd") or dispatch.DEFAULT_CWD
+    if not isinstance(cwd, str) or not cwd:
+        cwd = dispatch.DEFAULT_CWD
+    resume_file = None
+    try:
+        if protocol == "pi":
+            resume_file = dispatch._pi_resume_file(session_id, record, cwd)
+        elif protocol == "agy":
+            resume_file = dispatch._agy_resume_file(session_id)
+        else:
+            stored = record.get("session_file")
+            if isinstance(stored, str) and stored:
+                path = Path(stored)
+                if not path.is_file():
+                    raise ValueError(f"任务 {normalized} 的原生会话文件不存在: {stored}")
+    except (ValueError, OSError) as exc:
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError(f"任务 {normalized} 的原生会话校验失败: {exc}") from exc
+    meta = {
+        "model": record.get("model"),
+        "effective_effort": record.get("effort"),
+        "member": record.get("member") or record.get("worker"),
+        "mode": record.get("mode"),
+    }
+    executable = _resume_executable(protocol, record, team)
+    command = dispatch._interactive_command(
+        protocol,
+        executable=executable,
+        meta=meta,
+        cwd=cwd,
+        session_id=session_id,
+        resume=True,
+        resume_file=resume_file,
+    )
+    result: dict[str, Any] = {
+        "ok": True,
+        "task_id": normalized,
+        "member": record.get("member") or record.get("worker"),
+        "protocol": protocol,
+        "session_id": session_id,
+        "cwd": cwd,
+        "command": command,
+        "resume_file": str(resume_file) if resume_file is not None else record.get("session_file"),
+        "dry_run": bool(dry_run),
+    }
+    if dry_run:
+        return result
+    fields = terminal_io.open_new_terminal(command, activate=True)
+    result["terminal"] = fields
+    return result
+
+
+def cleanup_state(*, stale_hours: float = 2.0, dry_run: bool = True) -> dict[str, Any]:
+    if (type(stale_hours) not in (float, int) or not 0 < stale_hours <= sys.float_info.max / 3600):
+        raise ValueError("--stale-hours 必须是正数")
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "stale_hours": stale_hours,
+        "stale_attempts": budget.reconcile_stale_attempts(max_age_sec=stale_hours * 3600, dry_run=dry_run),
+        "terminals_released": terminal_io.reap_stale_locks(dry_run=dry_run),
+        "lock_files_removed": sessions.cleanup_stale_lock_files(dry_run=dry_run),
+    }
+
+
+def _ui_payload(open_browser: bool) -> dict[str, Any]:
+    host = os.getenv("COWORK_MCP_HOST") or "127.0.0.1"
+    port = os.getenv("COWORK_MCP_PORT") or "8765"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    url = f"http://{host}:{port}/dashboard"
+    health = _http_mcp_health()
+    running = health["running"]
+    opened = False
+    if open_browser and running and sys.platform == "darwin":
+        opened = subprocess.run(["open", url], check=False).returncode == 0
+    return {
+        "ok": health["ok"] and (opened or not open_browser),
+        "url": url, "running": running, "pid": health["pid"],
+        "stale": health["stale"], "opened": opened,
+    }
+
+
 def guide_payload() -> dict[str, Any]:
     guide = load_guide()
     team = load_team()
@@ -854,7 +1108,7 @@ def guide_payload() -> dict[str, Any]:
     registry_error: str | None = None
     if registry_path:
         try:
-            raw = json.loads((ROOT / Path(registry_path).expanduser()).read_text(encoding="utf-8"))
+            raw = json.loads(Path(registry_path).read_text(encoding="utf-8"))
             for item in raw.get("projects", []):
                 if isinstance(item, dict):
                     registry_items.append(
@@ -868,6 +1122,12 @@ def guide_payload() -> dict[str, Any]:
                     )
         except (OSError, ValueError, TypeError) as exc:
             registry_error = f"{type(exc).__name__}: {exc}"
+    quota_snap = quota.list_cooldowns(prune=False)
+    active_cooldowns = quota_snap.get("active") if isinstance(quota_snap.get("active"), dict) else {}
+    dynamic_low = quota_snap.get("low_quota") if isinstance(quota_snap.get("low_quota"), dict) else {}
+    availability = quota.member_availability(
+        team, cooldowns=active_cooldowns, dynamic_low=dynamic_low,
+    )
     members = {
         ident: {
             "name": cfg.get("name"),
@@ -876,6 +1136,10 @@ def guide_payload() -> dict[str, Any]:
             "aliases": list(cfg.get("aliases", ())),
             "paused": bool(cfg.get("paused", False)),
             "paused_reason": cfg.get("paused_reason"),
+            "quota_status": cfg.get("quota_status"),
+            "quota_note": cfg.get("quota_note"),
+            "cooldown": active_cooldowns.get(ident),
+            "availability": availability.get(ident),
         }
         for ident, cfg in team["members"].items()
     }
@@ -908,8 +1172,20 @@ def render_guide(payload: dict[str, Any]) -> str:
         suffix = ""
         if member["aliases"]:
             suffix += f" aliases={','.join(member['aliases'])}"
-        if member["paused"]:
-            suffix += f" [PAUSED: {member.get('paused_reason') or ''}]"
+        avail = member.get("availability") if isinstance(member.get("availability"), dict) else {}
+        state = avail.get("state")
+        if member["paused"] or state == "paused":
+            suffix += f" [PAUSED: {member.get('paused_reason') or avail.get('reason') or ''}]"
+        elif state == "cooldown":
+            reset_at = avail.get("available_at") or ""
+            reason = avail.get("reason") or ""
+            detail = f"until {reset_at}" + (f" ({reason})" if reason else "")
+            suffix += f" [COOLDOWN: {detail.strip()}]"
+        elif state == "low_quota":
+            reason = avail.get("reason") or ""
+            reset_at = avail.get("available_at")
+            detail = reason + (f" | reset_at={reset_at}" if reset_at else "")
+            suffix += f" [LOW QUOTA: {detail.strip()}]"
         lines.append(
             f"- {ident} | {member['name']} | family={member['family']} | channel={member['channel']}{suffix}"
         )
@@ -955,15 +1231,175 @@ _COWORK_EPILOG = """常用协作入口（Agent 进仓先跑 --help，子命令�
   1. 环境体检 : status --json | doctor | check --json
   2. 派单门禁 : gate check-role --author <A> --reviewer <B> [--pm <PM>]
                gate check-dispatch ... | gate check-review ... | gate check-delivery ...
-  3. 并发与额度: lock status|acquire|release | quota status|set|clear
+  3. 额度管理  : quota status|set|clear
   4. 省额度打包: pack-context --goal "..." --files a.py:1-80 --out /tmp/brief.md
   5. 提交预检 : git-preflight --json
   6. Agent 指南: guide [--json]  # 规则、分工、团队可用性与项目索引统一输出
   7. 会话绑定 : sessions claim --main-cli <cli> --session-id <id> | sessions status [--json]
   8. 角色任务 : taxonomy [--json]  # 角色职责与工作任务枚举（代码真源）
   9. 派单用量 : budget [--day YYYY-MM-DD] [--json]  # 当日用量账本与可选预算状态
- 10. 路由推荐 : route --member <m> --task-kind <k> [--effort <lvl>] [--json]  # 能力表+验收历史推荐与升级阶梯
- 11. 终端锁   : terminals [--json]  # 查看可见终端锁与窗口登记"""
+ 10. 路由推荐 : route --member <m> --task-kind <k> [--effort <lvl>] [--json]  # 只读诊断，成本统计用 route --report [--json]
+ 11. 实时监控 : monitor [--follow] [--open] [--active] [--limit 20] [--interval 1.0] [--dry-run] [--json]
+ 12. 一键接管 : resume --task-id <id> [--member <m>] [--dry-run] [--json]
+ 13. 任务记录 : pm export-thread --task-id <id> [--out <path>] [--json]
+ 14. 清理预览 : cleanup --dry-run [--json]
+ 15. 实时控制台 : ui [--open] [--json]
+ 16. 顶部胶囊 : pill {start,stop,status,restart,build,autostart} [--json] [--force] [--foreground] [--server-url URL] [--expanded] [--select-member ID] [--offset PX] [--edge top|left|right] [--enable|--disable|--status]"""
+
+
+def _build_pill_parser() -> Parser:
+    parser = Parser(prog="cowork pill")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
+    for name in ("start", "stop", "status", "restart", "build", "autostart"):
+        p = sub.add_parser(name)
+        p.add_argument("--json", action="store_true")
+        if name == "autostart":
+            group = p.add_mutually_exclusive_group()
+            group.add_argument("--enable", action="store_true", help="开启 macOS 登录自动启动胶囊")
+            group.add_argument("--disable", action="store_true", help="关闭并移除登录自启 LaunchAgent")
+            group.add_argument("--status", action="store_true", help="查看当前登录自启状态（默认）")
+            p.add_argument("--server-url", default=pill_manager.DEFAULT_SERVER_URL,
+                           help="自启时连接的本机 Co-Work HTTP 服务地址")
+            p.add_argument("--edge", default="top",
+                           help="自启默认停靠边：top / left / right")
+        if name in ("start", "restart", "build"):
+            p.add_argument("--force", action="store_true", help="强制重新编译胶囊二进制")
+        if name in ("start", "restart"):
+            p.add_argument("--foreground", action="store_true",
+                           help="前台运行胶囊进程（Ctrl+C 退出）")
+            p.add_argument("--server-url", default=pill_manager.DEFAULT_SERVER_URL,
+                           help="本机 Co-Work HTTP 服务地址（默认 http://127.0.0.1:8765）")
+            p.add_argument("--expanded", action="store_true",
+                           help="启动时直接展开胶囊，便于实机视觉验收")
+            p.add_argument("--select-member", dest="selected_member", default=None,
+                           help="启动时直接展开指定成员的详情浮卡")
+            p.add_argument("--offset", default=None,
+                           help="本次启动临时水平偏移（像素，不写入 UserDefaults）")
+            p.add_argument("--edge", default=None,
+                           help="胶囊停靠边：top（顶部横排）/ left（左侧竖排）/ right（右侧竖排）")
+            p.add_argument("--demo-fly", dest="demo_fly", default=None,
+                           help="静默期纸飞机预览飞行动画目标成员（仅视觉验收）")
+            p.add_argument("--demo-bubble", dest="demo_bubble", default=None,
+                           help="静默期小尖角对话气泡预览目标成员（仅视觉验收）")
+            p.add_argument("--demo-bot", dest="demo_bot", default=None,
+                           help="强制指定成员（或 all）进入像素小宠态便于验收")
+        if name == "stop":
+            p.add_argument("--timeout", type=float, default=pill_manager.STOP_TIMEOUT_SEC,
+                           help="SIGTERM 后等待优雅退出的秒数（默认 5.0）")
+    return parser
+
+
+_PILL_PARSER = _build_pill_parser()
+
+
+def _render_pill_result(command: str | None, result: dict[str, Any]) -> str:
+    if not result.get("ok"):
+        return f"[ERROR] {result.get('reason', 'pill 操作失败')}"
+    if command == "status":
+        state = "running" if result.get("running") else "stopped"
+        return (
+            f"pill {state} pid={result.get('pid')} stale={result.get('stale')} "
+            f"server_url={result.get('server_url')} binary={result.get('binary')}"
+        )
+    if command == "build":
+        return (
+            f"pill build built={result.get('built')} up_to_date={result.get('up_to_date')} "
+            f"binary={result.get('binary')} source_sha256={result.get('source_sha256')}"
+        )
+    if command == "stop":
+        return (
+            f"pill stopped={result.get('stopped')} pid={result.get('pid')} "
+            f"forced={result.get('forced')}"
+        )
+    if command == "autostart":
+        return (
+            f"pill autostart enabled={result.get('enabled')} label={result.get('label')} "
+            f"plist={result.get('plist')}"
+        )
+    if command in ("start", "restart"):
+        return (
+            f"pill running={result.get('running')} pid={result.get('pid')} "
+            f"started={result.get('started')} reused={result.get('reused')} "
+            f"server_url={result.get('server_url')}"
+        )
+    return json.dumps(result, ensure_ascii=False)
+
+
+def pill_main(argv: list[str] | None = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    wants_json = "--json" in args_list
+    command = None
+    try:
+        args = vars(_PILL_PARSER.parse_args(args_list))
+        command = args.pop("command")
+        wants_json = bool(args.get("json"))
+        if command == "status":
+            result = pill_manager.pill_status()
+        elif command == "build":
+            result = pill_manager.build_pill(force=args["force"])
+        elif command == "start":
+            start_kwargs: dict[str, Any] = {
+                "server_url": args["server_url"],
+                "force_rebuild": args["force"],
+                "foreground": args["foreground"],
+                "initially_expanded": args["expanded"],
+            }
+            if args.get("selected_member") is not None:
+                start_kwargs["selected_member"] = args["selected_member"]
+            if args.get("offset") is not None:
+                start_kwargs["offset"] = args["offset"]
+            if args.get("edge") is not None:
+                start_kwargs["edge"] = args["edge"]
+            if args.get("demo_fly") is not None:
+                start_kwargs["demo_fly"] = args["demo_fly"]
+            if args.get("demo_bubble") is not None:
+                start_kwargs["demo_bubble"] = args["demo_bubble"]
+            if args.get("demo_bot") is not None:
+                start_kwargs["demo_bot"] = args["demo_bot"]
+            result = pill_manager.start_pill(**start_kwargs)
+        elif command == "stop":
+            result = pill_manager.stop_pill(timeout_sec=args["timeout"])
+        elif command == "autostart":
+            if args.get("enable"):
+                result = pill_manager.install_autostart(
+                    server_url=args["server_url"],
+                    edge=args["edge"],
+                )
+            elif args.get("disable"):
+                result = pill_manager.uninstall_autostart()
+            else:
+                result = pill_manager.autostart_status()
+        else:
+            restart_kwargs: dict[str, Any] = {
+                "server_url": args["server_url"],
+                "force_rebuild": args["force"],
+                "foreground": args["foreground"],
+                "initially_expanded": args["expanded"],
+            }
+            if args.get("selected_member") is not None:
+                restart_kwargs["selected_member"] = args["selected_member"]
+            if args.get("offset") is not None:
+                restart_kwargs["offset"] = args["offset"]
+            if args.get("edge") is not None:
+                restart_kwargs["edge"] = args["edge"]
+            if args.get("demo_fly") is not None:
+                restart_kwargs["demo_fly"] = args["demo_fly"]
+            if args.get("demo_bubble") is not None:
+                restart_kwargs["demo_bubble"] = args["demo_bubble"]
+            if args.get("demo_bot") is not None:
+                restart_kwargs["demo_bot"] = args["demo_bot"]
+            result = pill_manager.restart_pill(**restart_kwargs)
+    except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
+        result = {
+            "ok": False,
+            "reason": str(exc),
+            "hint": "检查 src/cowork/pill/CoWorkPill.swift、swiftc 与 state/bin 写权限后重试。",
+        }
+    if wants_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(_render_pill_result(command, result))
+    return 0 if result.get("ok") else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -977,15 +1413,16 @@ def main(argv: list[str] | None = None) -> int:
     from . import pm
     pm.configure(sub.add_parser("pm", help="任务卡、派单进度、成本和返修"))
     for name, help_text in (
-        ("status", "查看团队成员配置、活跃 PM、状态目录与资源池锁概览"),
+        ("status", "查看团队成员配置、活跃 PM、状态目录概览"),
         ("check", "只读语法审计 + 自动切 .venv 运行全量单测（0 skip 硬红绿灯）"),
         ("doctor", "体检本机必需 CLI、DeepSeek 思考档补丁与 HTTP MCP 健康状态"),
         ("git-preflight", "提交前安全预检（核心路径变更检查与密钥泄露扫描）"),
         ("guide", "输出 Agent 协作指南（规则、门禁、团队可用性与项目入口）"),
         ("taxonomy", "输出角色职责与工作任务枚举（代码真源）"),
         ("budget", "查看当日派单用量账本与可选预算状态（当前未配置额度）"),
-        ("route", "基于能力表与验收历史推荐思考档与升级阶梯"),
-        ("terminals", "查看派单可见终端与锁状态"),
+        ("route", "按配置推荐思考档或查看任务成本报表"),
+        ("ui", "显示实时控制台地址，使用 --open 打开浏览器"),
+        ("cleanup", "安全回收僵尸 running 与过期会话锁文件"),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--json", action="store_true")
@@ -997,18 +1434,33 @@ def main(argv: list[str] | None = None) -> int:
         if name == "budget":
             p.add_argument("--day", help="指定账本日期 YYYY-MM-DD（默认今天）")
         if name == "route":
-            p.add_argument("--member", required=True)
-            p.add_argument("--task-kind", required=True)
-            p.add_argument("--effort", help="显式指定思考档（不触发自适应升降档）")
-        if name == "terminals":
-            p.add_argument("--prune", action="store_true")
-            p.add_argument("--ttl-days", type=int)
-            p.add_argument("--close-window", help="关闭指定 macOS Terminal 窗口 id 并释放其终端锁")
-            p.add_argument("--tty", help="配合 --close-window 指定 tty，先清理该 tty 上的进程")
-    sub.add_parser("gate", add_help=False, help="跨家族角色、派单、审稿与交付四件套硬门禁（子命令见 gate --help）")
-    sub.add_parser("lock", add_help=False, help="浏览器/共享资源池排他锁管理（status/acquire/release）")
+            p.add_argument("--report", action="store_true", help="按任务汇总成本和验收结果")
+            p.add_argument("--member")
+            p.add_argument("--task-kind", choices=gate.KINDS)
+            p.add_argument("--effort", help="显式指定思考档")
+        if name == "ui":
+            p.add_argument("--open", action="store_true", help="在 macOS 浏览器中打开实时控制台")
+        if name == "cleanup":
+            p.add_argument("--stale-hours", type=float, default=2.0,
+                           help="running 尝试超过该小时数视为僵尸（默认 2）")
+            p.add_argument("--dry-run", action="store_true", help="只统计将回收的项目，不改动状态")
+    sub.add_parser("gate", add_help=False, help="跨家族角色、派单、审稿与交付证据硬门禁（子命令见 gate --help）")
     sub.add_parser("quota", add_help=False, help="成员额度冷却窗口管理（status/set/clear）")
     sub.add_parser("sessions", add_help=False, help="活动主会话与 worker 会话绑定管理（claim/status）")
+    sub.add_parser("pill", add_help=False, help="macOS 原生顶部悬浮胶囊生命周期管理（start/stop/status/restart/build）")
+    monitor_p = sub.add_parser("monitor", help="查看活跃与最近派单实时监控（真实 token、缓存率与接管命令）")
+    monitor_p.add_argument("--follow", action="store_true", help="持续刷新监控看板")
+    monitor_p.add_argument("--open", action="store_true", help="打开/复用单个固定 cowork-monitor 监控窗")
+    monitor_p.add_argument("--active", action="store_true", help="仅显示仍在运行的 run")
+    monitor_p.add_argument("--limit", type=int, default=20, help="最多显示的 run 数量（默认 20）")
+    monitor_p.add_argument("--interval", type=float, default=1.0, help="刷新间隔秒数（默认 1.0）")
+    monitor_p.add_argument("--dry-run", action="store_true", help="只预览监控窗命令，不创建窗口")
+    monitor_p.add_argument("--json", action="store_true")
+    resume_p = sub.add_parser("resume", help="校验原生会话并打开单个 Terminal 接管任务会话")
+    resume_p.add_argument("--task-id", required=True)
+    resume_p.add_argument("--member")
+    resume_p.add_argument("--dry-run", action="store_true", help="只输出接管命令预览，不弹终端窗口")
+    resume_p.add_argument("--json", action="store_true")
     pack_p = sub.add_parser("pack-context", help="纯本地 0-token 打包精简派单上下文（git diff + 指定文件切片）")
     pack_p.add_argument("--goal", default="", help="简短任务目标说明")
     pack_p.add_argument("--files", nargs="*", default=[], help="目标文件或切片（path 或 path:start-end）")
@@ -1020,18 +1472,21 @@ def main(argv: list[str] | None = None) -> int:
     args, rest = parser.parse_known_args(argv)
     if args.command == "gate":
         return gate_main(rest)
-    if args.command == "lock":
-        return lock_main(rest)
     if args.command == "quota":
         return quota_main(rest)
     if args.command == "sessions":
         return sessions_main(rest)
+    if args.command == "pill":
+        return pill_main(rest)
     if rest:
         parser.error("unrecognized arguments: " + " ".join(rest))
 
     try:
         if args.command == "pm":
             result = pm.run(args)
+            if args.action == "export-thread" and not args.out and not args.json:
+                print(result["content"], end="")
+                return 0
         elif args.command == "status":
             result = status(args.main_cli, args.main_session_id)
         elif args.command == "doctor":
@@ -1075,7 +1530,21 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 print(f"remaining: {json.dumps(result['remaining'], ensure_ascii=False)}")
                 return 0
+        elif args.command == "route" and args.report:
+            if any((args.member, args.task_kind, args.effort)):
+                parser.error("--report 不能与单项路由参数一起使用")
+            result = router.cost_efficiency_report()
+            if not args.json:
+                for key, value in result.items():
+                    if key == "quality_matrix":
+                        for row in value:
+                            print(" ".join(f"{k}={v}" for k, v in row.items()))
+                    elif key != "ok":
+                        print(f"{key}={value}")
+                return 0
         elif args.command == "route":
+            if not args.member or not args.task_kind:
+                parser.error("route 需要 --member 和 --task-kind，或使用 --report")
             result = router.recommend_route(
                 load_team(), args.member, args.task_kind, explicit_effort=args.effort,
             )
@@ -1086,35 +1555,51 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 print("ladder=" + ",".join(result["ladder"]))
                 return 0
-        elif args.command == "terminals":
-            if args.close_window:
-                terminal_io.close_terminal_window(args.close_window, tty=args.tty)
-                released = []
-                for row in terminal_io.list_terminals():
-                    if str(row.get("macos_window_id") or "") == str(args.close_window) and row.get("status") == "locked":
-                        terminal_io.release_terminal_lock(row["terminal_id"])
-                        released.append(row["terminal_id"])
-                result = {"ok": True, "closed": args.close_window, "released": released}
-                if not args.json:
-                    print(f"closed window {args.close_window}; released={released}")
-                    return 0
-            else:
-                result = {"ok": True, "terminals": terminal_io.list_terminals()}
-            if args.prune:
-                result["pruned"] = terminal_io.prune_terminals(args.ttl_days)
-                result["terminals"] = terminal_io.list_terminals()
+        elif args.command == "ui":
+            result = _ui_payload(args.open)
             if not args.json:
-                if args.prune:
-                    print(f"pruned={result['pruned']}")
-                for row in result["terminals"]:
-                    print(
-                        f"{row.get('terminal_id')} status={row.get('status')} "
-                        f"member={row.get('member')} window={row.get('window_name')} "
-                        f"macos_window={row.get('macos_window_id')} tty={row.get('tty')}"
-                    )
-                if not result["terminals"]:
-                    print("(no terminals)")
+                print(result["url"])
+            if not result["running"] or result["stale"]:
+                print("服务未运行或代码已更新，请先运行 bash tools/restart_cowork_http_mcp.sh", file=sys.stderr)
+            if not args.json:
+                return 0 if result["ok"] else 1
+        elif args.command == "cleanup":
+            result = cleanup_state(stale_hours=args.stale_hours, dry_run=args.dry_run)
+            if not args.json:
+                prefix = "[dry-run] " if args.dry_run else ""
+                print(prefix + " ".join(f"{key}={result[key]}" for key in (
+                    "stale_attempts", "terminals_released", "lock_files_removed",
+                )))
                 return 0
+        elif args.command == "monitor":
+            if args.follow:
+                return _monitor_follow(args)
+            result = _monitor_payload(args)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(result["text"])
+                window = result.get("window")
+                if window is not None and window.get("dry_run"):
+                    print(
+                        f"[dry-run] monitor window session={window.get('session')} "
+                        f"command={window.get('command')}"
+                    )
+                elif window is not None and window.get("ok") is False:
+                    print(f"[ERROR] {window.get('error')}")
+                elif window is not None:
+                    print(
+                        f"monitor window session={window.get('session')} "
+                        f"reused={window.get('reused')} attached={window.get('attached')}"
+                    )
+            return 0 if result["ok"] else 1
+        elif args.command == "resume":
+            result = resume_task(args.task_id, member=args.member, dry_run=args.dry_run)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(result["command"])
+            return 0 if result["ok"] else 1
         elif args.command == "pack-context":
             result = pack_context(
                 goal=args.goal,
@@ -1133,7 +1618,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
         hints = {
             "pm": "检查任务编号、角色与验收记录",
-            "status": "检查 config/team.json 的格式，以及 state 下配置的数据库和池锁是否可读。",
+            "status": "检查 config/team.json 的格式，以及 state 下配置的数据库是否可读。",
             "check": "先运行 status --json 排查配置和状态目录，再检查当前 Python 能否启动 unittest。",
             "doctor": "先运行 status --json 排查配置，再检查 PATH 和 config/deepseek_patches/。",
             "git-preflight": "确认当前目录是有效 Git 仓库且 git 命令可执行。",
@@ -1141,7 +1626,10 @@ def main(argv: list[str] | None = None) -> int:
             "taxonomy": "检查 src/cowork/taxonomy.py 的角色与任务枚举定义。",
             "budget": "检查 state/usage/ledger.jsonl 与 config/team.json 的 budget 配置。",
             "route": "核对成员、task_kind 与能力表/账本配置。",
-            "terminals": "检查 state/terminals/terminals.json 与 tmux 会话。",
+            "ui": "请先运行 bash tools/restart_cowork_http_mcp.sh",
+            "cleanup": "核对 --stale-hours 参数以及 state 下账本与会话锁目录的权限。",
+            "monitor": "先运行 status --json 或检查 state/monitor/ 权限；--limit 须为正整数、--interval 须为正数。",
+            "resume": "先运行 sessions tasks --task-id <id> --json 核对任务会话与原生会话文件，再重试。",
             "pack-context": "核对 --files 路径是否在工作区内且为非软链常规文件，--max-chars 须 >= 500。",
         }
         result = {"ok": False, "reason": str(exc), "hint": hints[args.command]}

@@ -1,120 +1,195 @@
-# The Co-Work Compendium
+<div align="center">
 
-[简体中文](README.md) | **English**
+# Co-Work Compendium
 
-**Drop-in multi-AI collaboration templates and an open-source coordination runtime. Align multiple assistants on one workflow to decompose, assign, review, and log their work so every result can be verified.**
+**A Code-First Multi-Agent Collaboration Hub with a Native macOS Desktop HUD & Live Web SSE Console**
 
-Vendor- and model-agnostic—tools are pluggable, the rules stay the same.
+[![Version](https://img.shields.io/badge/version-3.0.0-10b981?style=flat-square)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3b82f6?style=flat-square)](pyproject.toml)
+[![macOS HUD](https://img.shields.io/badge/macOS_HUD-Swift_6_Native-000000?style=flat-square&logo=swift&logoColor=white)](#visual-gallery)
+[![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%2F_stdio-8b5cf6?style=flat-square)](#quick-start)
+[![Tests](https://img.shields.io/badge/tests-476_passed-22c55e?style=flat-square)](tests/)
+[![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
-[Visual overview on GitHub Pages](https://hellojiada.github.io/cowork-compendium/) · [Offline page](docs/index.html)
+[简体中文](README.md) · [English](README.en.md) · [Changelog](CHANGELOG.md) · [Interactive Compendium](docs/index.html) · [FAQ](FAQ.md)
+
+<br/>
+
+<img src="docs/assets/showcase/hero-overview.png" alt="Co-Work Compendium v3.0 Overview" width="100%" />
+
+</div>
 
 ---
 
-## What It Solves
+## Why Co-Work Compendium?
 
-Running multiple AI assistants in parallel usually breaks down in four places:
+When you work across multiple AI CLI tools and model subscriptions (Antigravity, Claude Code, Codex, DeepSeek, Doubao, CodeBuddy, AWS Quick, Grok, Pi / Gemini), the real bottleneck is no longer model capability — it is **orchestration visibility, cross-family quality control, and quota hygiene**:
 
-| Common Failure Mode | How This Template Solves It |
-|---|---|
-| Unclear ownership and ad-hoc task assignment | **Hard Routing Gate**: Decide solo vs. team execution before touching any tool |
-| Two assistants edit the same file and overwrite each other | **Single-Writer Rule**: Only one member may write to a given file at any time |
-| Reviews turn into rewrites, obscuring responsibility when things break | **Read-Only Peer Review**: Capped at two rounds; report genuine S1/S2 issues only |
-| Unsubstantiated conclusions with no proof that checks actually ran | **Transparent Audit Trail + Automated Verification**: Log every dispatch, raw reply, and review note in `thread.md` |
+- **Zero visibility**: Which agent is running, how long it has been working, how many tokens it burned, or whether it silently hit a rate limit.
+- **Same-family blind spots**: Letting the same model family write and review its own code misses subtle edge cases.
+- **Cross-session quota collisions**: Session A hits `429 / usage limit` on a CLI, while Session B keeps dispatching to it blindly.
+- **Markdown-only discipline breaks down**: Executable Python gates + a live macOS HUD keep every rule enforced automatically.
 
-## Core Mechanisms
+**Co-Work Compendium v3.0** brings together a **zero-dependency Code-First Python hub**, a **floating native Swift 6 macOS HUD capsule**, and a **single-file Live Web SSE Console** so multi-agent development feels calm, visual, and controllable.
 
-- **Hard Routing Gate** — For any new task—or any instruction that alters goals, scope, or approach—decide between solo and team execution before invoking tools. Solo execution requires all three: a clear goal, deterministic actions with low rework cost, and no external impact.
-- **Six-Step Loop** — Decompose → Dispatch → Execute → Read-Only Peer Review → Audit Trail & Automated Verification → Concise Delivery.
-- **Single-Writer Rule** — Define strict file boundaries before running tasks in parallel; only one member writes to any given file at a time.
-- **Liveness Contract** — Every dispatch states when an acknowledgement is due, what a finished result looks like, and how to probe plus how to isolate safely. Silence means only that receipt was never confirmed; it does not prove the work never started. Probe before deciding, and never hand the same target to a second writer until the original writer is confirmed stopped or its write access is verifiably isolated — until then, only prepare a separate copy.
-- **Circuit Break & Write-Lock Revocation** — Announcing a stop is not the same as revoking write access. Before anyone else takes over, confirm the original writer has stopped or that write access or the working copy is verifiably isolated; take a snapshot first and keep existing work, never discard it to force a clean baseline.
-- **Bounded Review** — At most two rounds of read-only peer review, flagging only genuine S1/S2 issues, which are fixed by the original implementer.
-- **Visual Gate** — Anchor the look first (`visual_spec.md`), review a real render of the minimum viable slice, and require both automated checks and a non-regressed final render before delivery. When the deliverable animates or responds, attach interaction and motion evidence and show that the result meets the acceptance criteria.
-- **Swap on Failure (with an isolation precondition)** — If a member call fails once, switch to another member instead of retrying the same error; but before switching, confirm the original writer has stopped or that write access or the working copy is verifiably isolated. Until then, prepare a separate copy only and never take over the same target concurrently (see "Circuit Break & Write-Lock Revocation" in the template).
-- **Delivery Attribution** — Open every deliverable by stating whether it is a "Solo Recommendation" or "Team Consensus," and report verification results honestly.
-- **Traffic-Light Boundaries** — **Green**: execute within agreed scope. **Yellow**: present conclusions, options, and a recommendation, then wait for a decision. **Red**: require explicit approval for that specific action.
-- **Stop on Pause** — Halt immediately upon receiving a pause instruction and preserve the current state as-is.
-- **Pluggable Members** — Select members based on task fit and current availability; responsibilities are never tied to a specific tool.
+---
+
+## Live Demo (Animated GIF & 1080p Video)
+
+<div align="center">
+
+### Native macOS HUD Capsule: Origami Dispatch Flight → 9-Member Overview → Member Detail → Cross-Family Return Flight
+
+<img src="docs/assets/showcase/pill-demo.gif" alt="Co-Work Compendium v3.0 Live macOS Pill Demo" width="820" />
+
+<br/>
+
+> **Full 1080p Product Demo Video (23.5s · macOS HUD + Live Web SSE Console + Interactive Compendium + CLI Gates)**:
+> - Direct repo file: [`docs/assets/showcase/demo-v3.mp4`](docs/assets/showcase/demo-v3.mp4)
+> - Or stream/download from **[GitHub Release v3.0.0](https://github.com/HelloJiada/cowork-compendium/releases/tag/v3.0.0)**
+
+</div>
+
+---
+
+## What's New in v3.0.0
+
+| Pillar | Capabilities | Entrypoint |
+| :--- | :--- | :--- |
+| **Native macOS Desktop HUD** | Pure Swift 6 + SwiftUI (zero third-party packages), draggable top capsule; 9 distinct CLI member emblems, dynamic quota progress rings (green/amber/red/dashed), curved origami paper-plane dispatch animations, live speech bubbles, K/M/B count formatting, and 24h token histograms | `python3 -B manage.py pill start` |
+| **Live Web SSE Console** | Zero-build single-file HTML + Server-Sent Events, dark/light themes; real-time dispatch stream, 9-CLI health matrix, first-pass delivery rate, cache hit ratio, stacked daily token burn, and live log tail | `python3 -B manage.py ui` |
+| **9 CLI + 2 Web Pluggable Adapters** | Unified `WorkerAdapter` protocol covering 9 CLI members (Antigravity, Claude, Codex, DeepSeek, Doubao, CodeBuddy, AWS Quick, Grok, Gemini Pi) plus 2 optional web media channels (Google Flow, ChatGPT Web) — native non-interactive streaming with 100% real token usage accounting | [`src/cowork/adapters/`](src/cowork/adapters/) |
+| **Quota Probes, Auto-Cooldown & Peak Windows** | Official provider quota/balance probes; automatic cross-session cooldown recording on `429 / usage limit` (`state/quota_cooldowns.json`); configurable weekday peak soft-avoidance (`avoid_windows`) | `manage.py quota` / `manage.py status --json` |
+| **One-Click Foreground Terminal Takeover** | Click **`接管 ↗`** in the HUD or Web Console (or run `manage.py resume`) to launch macOS Terminal directly into the native session ID and bring it to the front | `manage.py resume --task-id <ID>` |
+| **Code-First Gates & Lean v3.0 Core** | Hard role/cross-family checks (`gate check-role`) and delivery evidence verification (`gate check-delivery`); 4-phase slimming removed **7,700+ net lines** (legacy SQLite mirror & terminal screen-scraping) in favor of a thread-safe `(inode, mtime_ns, size)` in-process ledger cache | `manage.py gate` / `manage.py check --json` |
+
+---
+
+## Visual Gallery
+
+<table>
+  <tr>
+    <td colspan="2" align="center">
+      <b>Native macOS HUD · Origami Paper-Plane Dispatch Flight & Live Speech Bubble</b><br/><br/>
+      <img src="docs/assets/showcase/pill-flight.png" alt="macOS Pill Origami Flight" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <b>9-Member Team Overview (Quotas, K/M/B Counts & 24h Tokens)</b><br/><br/>
+      <img src="docs/assets/showcase/pill-team.png" alt="macOS Pill Team Overview" width="100%" />
+    </td>
+    <td width="50%" align="center" valign="top">
+      <b>Member Detail Card (Balance Probe, Cache Hit & Terminal Takeover ↗)</b><br/><br/>
+      <img src="docs/assets/showcase/pill-member.png" alt="macOS Pill Member Detail" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <b>Live Web SSE Console (Dark Mode · Real-Time Stream Connected)</b><br/><br/>
+      <img src="docs/assets/showcase/web-dashboard.png" alt="Live Web SSE Dashboard" width="100%" />
+    </td>
+    <td width="50%" align="center" valign="top">
+      <b>Offline-Ready Interactive Compendium (9 Minimalist Geometric Member SVGs)</b><br/><br/>
+      <img src="docs/assets/showcase/docs-compendium.png" alt="Interactive Compendium" width="100%" />
+    </td>
+  </tr>
+</table>
+
+---
 
 ## Quick Start
 
-1. Copy the files from this repository into the root of your own collaboration repository.
-2. Fill out [Team.template.md](Team.template.md) (members and channels) and [PROJECTS.template.md](PROJECTS.template.md) (project registry) as needed, and use [SOP.template.md](SOP.template.md) as your workflow baseline.
-3. Add the contents of [GLOBAL_RULE.snippet.md](GLOBAL_RULE.snippet.md) to your primary assistant's global rules file (such as `AGENTS.md`, `CLAUDE.md`, or equivalent) so the rules apply to every session.
-4. When starting a medium or large task, create a dated task directory following [tasks/README.md](tasks/README.md): write `brief.md` first, then dispatch, log, verify, and deliver. For visual or interactive work, write `visual_spec.md` first (template: `tasks/visual_spec.template.md`).
+### Prerequisites
 
-For a complete end-to-end walkthrough (how a realistic feature task moves from start to finish) and the 10 most common pitfalls for newcomers, see [FAQ.md](FAQ.md).
+- **Python 3.10+** (standard library only for CLI, gates, ledger, routing, Web Console, and tests; optional `tools/.venv` if running the MCP Streamable HTTP server)
+- **macOS 14+ & Swift 6 (`swiftc`)** (only required for the native desktop HUD capsule)
+- Install whichever member CLIs you own and toggle availability in [`config/team.json`](config/team.json)
 
-## Run the Coordination Runtime
-
-Run these commands from the repository root with Python 3.10+. The core CLI has no third-party dependencies.
+### 60-Second Setup
 
 ```bash
+git clone https://github.com/HelloJiada/cowork-compendium.git
+cd cowork-compendium
+
+# 1. Verify environment & run full test suite (476 tests incl. Swift 6 HUD build)
+python3 -B manage.py doctor --json
+python3 -B manage.py check --json
+
+# 2. Inspect active PM, live 9-member availability, cooldowns & routing
 python3 -B manage.py status --json
-python3 -B manage.py guide --json
-python3 -B manage.py gate check-role --author claude --reviewer deepseek
+
+# 3. Launch the Live Web SSE Console (loopback-only)
+python3 -B manage.py ui
+
+# 4. Launch the Native macOS Top HUD Capsule
+python3 -B manage.py pill start
 ```
 
-- [`src/cowork/`](src/cowork/) implements configuration validation, task routing, dispatch, the PM board, session binding, quotas, and caching. [`manage.py`](manage.py) is the local CLI entry point.
-- [`gate.py`](src/cowork/gate.py) and [`dispatch.py`](src/cowork/dispatch.py) enforce Code-First role, dispatch, and delivery checks. Reviews use a read-only channel from a different model family. DeepSeek uses `deepseek_ro` for reviews. `deepseek_rw` is available for gated code and script tasks.
-- [`mcp_server.py`](src/cowork/mcp_server.py) exposes synchronous dispatch, async jobs, read-only review, and policy checks. Install the optional dependencies with `python3 -m pip install -e '.[mcp]'`, then configure your local MCP client to run `python3 -B tools/cowork_mcp.py --transport stdio`. See the [feature map](references/feature-map.md) for HTTP and the tool list.
-- [`config/team.json`](config/team.json) contains sanitized member, model, review-family, and routing settings. [`config/guide.json`](config/guide.json) documents the workflow. All members start enabled. Install and configure the corresponding CLIs to dispatch work. Runtime records stay in local directories such as `state/` and `runs/`.
-
-## Visual Overview
-
-Open `docs/index.html` directly to browse members, routing, review workflows, and model settings offline. The page ships with SVG artwork and Mermaid. To serve it with GitHub Pages, select the branch's `/docs` folder as the source.
+### End-to-End Collaboration Loop
 
 ```bash
-python3 -B tools/sync_code_first_skill.py
+# Open a task card (writes tasks/<task_id>/brief.md)
+python3 -B manage.py pm start --task-id feat-oauth-pkce \
+  --goal "Implement OAuth PKCE refresh flow with concurrency lock" \
+  --author antigravity --reviewer doubao --task-kind code
+
+# Enforce cross-family author/reviewer separation before dispatch
+python3 -B manage.py gate check-role --author antigravity --reviewer doubao
+
+# Stream live run progress or take over a native CLI session in foreground Terminal
+python3 -B manage.py monitor
+python3 -B manage.py resume --task-id feat-oauth-pkce
+
+# Verify task card + author log + cross-family read-only review before delivery
+python3 -B manage.py gate check-delivery --task-id feat-oauth-pkce --attempt-id <attempt_id>
+
+# Regenerate the offline interactive compendium (docs/index.html)
 python3 -B tools/render_compendium_html.py --out docs/index.html
 ```
 
-The public page uses repository configuration and excludes local sessions and quota state.
+---
 
-## Repository Structure
+## Repository Structure (v3.0)
 
 ```text
-.
-├── README.md                  # Project overview (简体中文)
-├── README.en.md               # Project overview (English)
-├── FAQ.md                     # 5-minute walkthrough + 10 common-pitfall FAQs
-├── SOP.template.md            # Collaboration SOP template (six-step loop, traffic lights, logging)
-├── Team.template.md           # Team members & channels template (fill-in-the-blank placeholders)
-├── PROJECTS.template.md       # Project registry template
-├── GLOBAL_RULE.snippet.md     # Compact snippet to paste into global rules files
-├── manage.py                  # CLI entry point
-├── src/cowork/                # Runtime, Code-First gates, and MCP server
-├── config/                    # Members, routing, guide, and DeepSeek profiles
-├── .agents/skills/            # Code-First collaboration skill
-├── references/                # Feature and command index
-├── tools/                     # MCP launch, skill sync, and page generation
-├── tests/                     # Unit tests
-├── docs/                      # GitHub Pages and offline assets
-├── CONTRIBUTING.md            # Contribution guidelines and requirements
-├── CHANGELOG.md               # Version history
-├── LICENSE                    # MIT
-├── .gitignore
-└── tasks/
-    ├── README.md              # Task audit-trail directory spec (brief / thread / report / visual_spec)
-    └── visual_spec.template.md # Visual baseline template (visual and interactive tasks)
+cowork-compendium/
+├── manage.py                       # Unified CLI entrypoint (status / pm / gate / quota / monitor / resume / ui / pill / check)
+├── config/
+│   ├── team.json                   # Single source of truth: 9 CLI members + 2 web media channels, families, model tiers, avoid_windows & policies
+│   ├── guide.json                  # Collaboration guide metadata
+│   └── deepseek_patches/           # DeepSeek reasoning effort patch configs
+├── src/cowork/
+│   ├── cli.py / mcp_server.py      # CLI & MCP Streamable HTTP / stdio bridge
+│   ├── dispatch.py / router.py     # Native non-interactive dispatch, scoring & task-profile model selection
+│   ├── gate.py / pm.py / reviews.py# Cross-family hard gates, task board & review receipt parser
+│   ├── quota.py / provider_quota.py# Cross-session auto-cooldown, low-quota tracking, peak avoidance & official probes
+│   ├── budget.py / sessions.py     # Thread-safe (inode, mtime_ns, size) in-process ledger cache & session bindings
+│   ├── monitor.py / terminal.py    # Live stream summarizer & foreground macOS Terminal takeover
+│   ├── dashboard.py / dashboard.html# Zero-build Live Web SSE Console
+│   ├── adapters/                   # 9-CLI pluggable adapters (antigravity / claude / codex / deepseek / doubao / codebuddy / quick / grok / pi)
+│   └── pill/
+│       ├── CoWorkPill.swift        # Native Swift 6 + SwiftUI desktop HUD (origami flights, bubbles, cards, 24h chart)
+│       ├── manager.py              # Fingerprint build, lifecycle & opt-in login autostart
+│       └── assets/                 # HUD member emblem assets
+├── docs/
+│   ├── index.html                  # Offline interactive compendium
+│   └── assets/
+│       ├── members/                # 9 minimalist geometric monochrome member SVGs
+│       └── showcase/               # v3.0 Retina screenshots, animated GIF & 1080p demo MP4
+├── tools/                          # MCP restart script, compendium renderer & skill sync tool
+├── tests/                          # 476 unit & integration tests (incl. Swift 6 release compilation)
+└── *.template.md / FAQ.md          # Reusable SOP, team roster, project registry & task templates
 ```
 
-## Keep Private Logs Out of Public Repositories
+---
 
-`.gitignore` ignores `tasks/20*` by default, keeping only `tasks/README.md`. However, it does **not** ignore historical files that are already tracked. When applying this template to an existing repository, check before publishing:
+## Templates & Privacy Note
 
-```bash
-git ls-files 'tasks/20*'
-```
-
-If this outputs any paths, those files are already tracked by Git. Review them first and untrack them with `git rm --cached -r`. If sensitive information has already entered your commit history, rewrite history separately before making the repository public.
-
-All bracketed placeholders in the templates (such as `[Member Name]` or `[Project Code]`) are meant to be filled in by you. Never commit credentials, personal identifiers, private paths, or business data to public files.
-
-## Contributing
-
-Issues and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before submitting—especially the sanitization requirements and placeholder conventions.
+- **Reusable Templates**: [`SOP.template.md`](SOP.template.md) · [`Team.template.md`](Team.template.md) · [`PROJECTS.template.md`](PROJECTS.template.md) · [`GLOBAL_RULE.snippet.md`](GLOBAL_RULE.snippet.md) · [`FAQ.md`](FAQ.md)
+- **Feature Index & Releases**: [`references/feature-map.md`](references/feature-map.md) · [`CHANGELOG.md`](CHANGELOG.md)
+- **Desensitization**: This public repository contains zero personal paths, account credentials, private projects, or real usage balances. All screenshots, GIFs, and demo videos were captured against an isolated synthetic showcase server.
 
 ## License
 
-[MIT](LICENSE) © 2026 HelloJiada
+[MIT](LICENSE)

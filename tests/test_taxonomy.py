@@ -96,27 +96,30 @@ class TaxonomyTests(unittest.TestCase):
 
     def test_novel_writing_routes_to_medium_for_xiaolongbao(self):
         cmd, meta = dispatch.build_cli_command(
-            "xiaolongbao", "写一章小说", "/fake/xiaolongbao", task_kind="novel_writing"
+            "xiaolongbao", "写一章小说", "/fake/xiaolongbao", task_kind="novel_writing", task_profile="document"
         )
         self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-pro")
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
-        self.assertEqual(meta["effort"], "medium (auto:novel_writing)")
+        self.assertEqual(meta["effort"], "medium (auto:document)")
         cmd, meta = dispatch.build_cli_command(
-            "xiaolongbao", "写一段文案", "/fake/xiaolongbao", task_kind="writing"
+            "xiaolongbao", "写一段文案", "/fake/xiaolongbao", task_kind="writing", task_profile="document"
         )
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
-        self.assertEqual(meta["effort"], "medium (auto:writing)")
+        self.assertEqual(meta["effort"], "medium (auto:document)")
 
     def test_novel_writing_uses_text_channel_and_all_members_map_it(self):
         self.assertEqual(gate.check_dispatch(task_kind="novel_writing", channel="local_cli"), {"ok": True})
         team = config.load_team()
-        for ident in ("antigravity", "claude", "codex", "deepseek", "xiaolongbao"):
+        for ident in ("antigravity", "claude", "codex", "deepseek", "xiaolongbao", "xiaohanbao", "grok"):
             cli_cfg = team["members"][ident]["cli"]
             with self.subTest(member=ident):
                 self.assertIn("novel_writing", cli_cfg["effort_by_task_kind"])
                 if "model_by_task_kind" in cli_cfg:
                     self.assertIn("novel_writing", cli_cfg["model_by_task_kind"])
-        self.assertEqual(team["channel_routing"]["novel_writing"], ["xiaolongbao"])
+        self.assertEqual(
+            team["channel_routing"]["novel_writing"],
+            ["xiaolongbao", "xiaohanbao", "doubao_ro", "grok_ro"],
+        )
 
     def test_taxonomy_cli(self):
         with redirect_stdout(io.StringIO()) as output:
@@ -210,28 +213,28 @@ class CapabilityTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "不支持思考深度"):
             resolve_effort_with_clamp(deepseek, "medium", ("off", "low", "high"))
-        gemini_pro = get_model_capability("gemini-pro")
+        neon = get_model_capability("gemini-pro")
         self.assertEqual(
-            resolve_effort_with_clamp(gemini_pro, "high", ("minimal", "low", "medium")),
+            resolve_effort_with_clamp(neon, "high", ("minimal", "low", "medium")),
             ("medium", "high"),
         )
 
     def test_worker_route_clamps_explicitly_and_never_silently_lowers(self):
         cmd, meta = dispatch.build_cli_command(
             "xiaolongbao", "写一章小说", "/fake/xiaolongbao",
-            task_kind="novel_writing", difficulty="max",
+            task_kind="novel_writing", task_profile="document", difficulty="max",
         )
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
         self.assertEqual(meta["effort_requested"], "max")
         self.assertEqual(meta["effort_clamped"], "max->medium")
-        self.assertIn("(clamped:max->medium; auto:novel_writing)", meta["effort"])
+        self.assertIn("(clamped:max->medium; auto:document)", meta["effort"])
         cmd, meta = dispatch.build_deepseek_command(
-            "/fake", task_kind="code", difficulty="max", risk="xhigh",
+            "/fake", task_kind="code", task_profile="development", difficulty="max", risk="xhigh",
         )
         self.assertEqual(Path(cmd[cmd.index("--patch") + 1]).name, "high.yml")
         self.assertEqual(meta["effort_clamped"], "max->high")
         with self.assertRaisesRegex(ValueError, "不支持思考深度"):
-            dispatch.build_deepseek_command("/fake", task_kind="code", difficulty="medium")
+            dispatch.build_deepseek_command("/fake", task_kind="code", task_profile="development", difficulty="medium")
         with self.assertRaisesRegex(ValueError, "非推理模型"):
             dispatch.build_cli_command(
                 "xiaolongbao", "文案", "/fake/xiaolongbao",
@@ -250,7 +253,7 @@ class CapabilityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "上下文窗口预算"):
             dispatch.build_cli_command(
                 "xiaolongbao", "x" * (cap.context_window + 1), "/fake/xiaolongbao",
-                task_kind="writing",
+                task_kind="writing", task_profile="document",
             )
 
 

@@ -27,7 +27,10 @@ from .config import STATE_DIR
 BINDINGS_FILE = STATE_DIR / "sessions" / "bindings.json"
 TASK_SESSIONS_FILE = STATE_DIR / "sessions" / "task_sessions.json"
 DEFAULT_TTL_DAYS = 14
-SUPPORTED_PROTOCOLS = ("codex", "claude", "pi", "agy")
+SUPPORTED_PROTOCOLS = (
+    "codex", "claude", "pi", "agy", "quick", "grok",
+    "doubao", "codebuddy",
+)
 _MAIN_CLI_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _RESUME_FAILURE_PATTERNS = (
@@ -198,10 +201,19 @@ def worker_mode(member: str, spec: dict[str, Any]) -> str:
     if "--sandbox" in base_args:
         idx = base_args.index("--sandbox")
         if idx + 1 < len(base_args):
-            return str(base_args[idx + 1])
+            sandbox = str(base_args[idx + 1])
+            return "workspace-write" if sandbox == "workspace" else sandbox
     if member == "codex_ro":
         return "read-only"
     if member == "codex_rw":
+        return "workspace-write"
+    if member in ("grok_ro", "grok"):
+        return "read-only"
+    if member == "grok_rw":
+        return "workspace-write"
+    if member in ("doubao_ro", "doubao", "codebuddy_ro", "codebuddy"):
+        return "read-only"
+    if member in ("doubao_rw", "codebuddy_rw"):
         return "workspace-write"
     return "default"
 
@@ -544,16 +556,6 @@ def mark_invalid(key: str, reason: str, *, rebuilt_reason: str | None = None) ->
         _save_store(data)
 
 
-def clear_bindings() -> int:
-    with _store_lock():
-        data = _load_store()
-        count = len(data.get("bindings", {}))
-        data["bindings"] = {}
-        data.pop("active_main", None)
-        _save_store(data)
-    return count
-
-
 def _task_sessions_path() -> Path:
     override = os.environ.get("COWORK_TASK_SESSIONS_FILE")
     if override:
@@ -680,6 +682,18 @@ def select_task_session(
     if record.get("status") == "invalid" or not is_valid_session_id(record.get("session_id")):
         raise ValueError(f"任务 {task_id} 的 {worker} 会话已失效: {record.get('last_error') or '无有效 ID'}{hint}")
     return record
+
+
+def _dispatch_lock_path(protocol: str, session_id: str) -> Path:
+    base = _task_sessions_path().parent / "locks"
+    digest = hashlib.sha256(f"{protocol}:{session_id}".encode()).hexdigest()[:32]
+    return base / f"session-{digest}.lock"
+
+
+def _task_dispatch_lock_path(task_id: str, worker: str) -> Path:
+    material = json.dumps([task_id, worker], ensure_ascii=False).encode()
+    digest = hashlib.sha256(material).hexdigest()[:32]
+    return _dispatch_lock_path("task", digest)
 
 
 def task_dispatch_lock(task_id: str | None, worker: str):
@@ -916,8 +930,7 @@ def dispatch_session_lock(
     validate_session_id(session_id)
     base = _task_sessions_path().parent / "locks"
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
-    digest = hashlib.sha256(f"{protocol}:{session_id}".encode()).hexdigest()[:32]
-    lock_path = _check_path(base / f"session-{digest}.lock")
+    lock_path = _check_path(_dispatch_lock_path(protocol, session_id))
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         try:
@@ -958,6 +971,153 @@ def dispatch_session_lock(
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def _lock_file_held(path: Path) -> bool:
+    """Probe an existing lock file without creating one."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    finally:
+        os.close(fd)
+
+
+def has_active_dispatch_lock(
+    *, task_id: Any = None, worker: str | None = None, session_id: Any = None,
+) -> bool:
+    """Read-only probe for a held task lock or session lock matching this attempt."""
+    try:
+        locks_dir = _check_path(_task_sessions_path().parent / "locks")
+    except (OSError, ValueError):
+        return False
+    if not locks_dir.is_dir() or locks_dir.is_symlink():
+        return False
+    candidates: list[Path] = []
+    if isinstance(task_id, str) and task_id and isinstance(worker, str) and worker:
+        candidates.append(_task_dispatch_lock_path(task_id, worker))
+    if isinstance(session_id, str) and session_id and is_valid_session_id(session_id):
+        for protocol in (*SUPPORTED_PROTOCOLS, "deepseek"):
+            candidates.append(_dispatch_lock_path(protocol, session_id))
+    seen: set[str] = set()
+    for path in candidates:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            checked = _check_path(path)
+        except ValueError:
+            continue
+        if _lock_file_held(checked):
+            return True
+    if isinstance(session_id, str) and session_id:
+        # Fallback for lock files written under an arbitrary protocol name.
+        try:
+            entries = list(locks_dir.glob("*.lock"))
+        except OSError:
+            entries = []
+        for path in entries:
+            if str(path) in seen or path.is_symlink() or not path.is_file():
+                continue
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("protocol") == "task":
+                continue
+            if payload.get("session_id") != session_id:
+                continue
+            if _lock_file_held(path):
+                return True
+    return False
+
+
+def cleanup_stale_lock_files(dry_run: bool = False) -> int:
+    """Remove unlocked session lock files older than 60s without touching active locks."""
+    candidates: list[Path] = []
+    seen_dirs: set[str] = set()
+    for base in (
+        _bindings_path().parent / "locks",
+        _task_sessions_path().parent / "locks",
+    ):
+        try:
+            key = str(base.resolve())
+        except OSError:
+            key = str(base)
+        if key in seen_dirs or not base.is_dir() or base.is_symlink():
+            continue
+        seen_dirs.add(key)
+        candidates.append(base)
+    removed = 0
+    now = _now()
+    for locks_dir in candidates:
+        try:
+            entries = sorted(locks_dir.glob("*.lock"))
+        except OSError:
+            continue
+        for path in entries:
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                fd = os.open(str(path), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+            except OSError:
+                continue
+            should_delete = False
+            locked = False
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                except OSError:
+                    continue
+                try:
+                    st = os.fstat(fd)
+                    if stat.S_ISREG(st.st_mode) and now - st.st_mtime > 60:
+                        should_delete = True
+                except OSError:
+                    should_delete = False
+                if should_delete and not dry_run:
+                    try:
+                        current = os.stat(str(path), follow_symlinks=False)
+                        same_file = (
+                            stat.S_ISREG(current.st_mode)
+                            and current.st_ino == st.st_ino
+                            and current.st_dev == st.st_dev
+                        )
+                    except OSError:
+                        same_file = False
+                    if same_file:
+                        try:
+                            path.unlink()
+                        except OSError:
+                            should_delete = False
+                    else:
+                        should_delete = False
+                if should_delete:
+                    removed += 1
+            finally:
+                if locked:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                os.close(fd)
+    return removed
 
 
 def _find_session_id(obj: Any) -> str | None:
@@ -1035,15 +1195,52 @@ def parse_deepseek_session_output(stdout: str | bytes | None) -> tuple[set[str],
     return ids, usage
 
 
+def _sum_usage_dicts(usages: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not usages:
+        return None
+    if len(usages) == 1:
+        return dict(usages[0])
+    totals: dict[str, Any] = {}
+    for usage in usages:
+        for key, value in usage.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+                totals[key] = totals.get(key, 0) + value
+    return totals or None
+
+
+def _codex_turn_usage(events: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Accumulate multi-turn Codex usage while preserving single-event payloads."""
+    turn_usages: list[dict[str, Any]] = []
+    for event in events:
+        if event.get("type") != "turn.completed":
+            continue
+        raw = event.get("usage")
+        usage = raw if isinstance(raw, dict) and raw else _find_usage(event)
+        if isinstance(usage, dict) and usage:
+            turn_usages.append(usage)
+    if turn_usages:
+        return _sum_usage_dicts(turn_usages)
+    other_usages: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for event in events:
+        usage = _find_usage(event)
+        if not isinstance(usage, dict) or not usage:
+            continue
+        signature = json.dumps(usage, sort_keys=True, ensure_ascii=False, default=str)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        other_usages.append(usage)
+    return _sum_usage_dicts(other_usages)
+
+
 def parse_codex_output(stdout_text: str, output_file: str | None = None) -> dict[str, Any]:
     events = _parse_json_events(stdout_text)
     session_id = None
-    usage = None
+    usage = _codex_turn_usage(events)
     texts: list[str] = []
     for event in events:
         session_id = session_id or _find_session_id(event)
-        if usage is None:
-            usage = _find_usage(event)
         item = event.get("item")
         if isinstance(item, dict):
             if item.get("type") in ("agent_message", "assistant_message", "message"):
@@ -1136,7 +1333,9 @@ def pi_usage(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 totals[target] += value
                 found = True
-    return totals if found else None
+    if not found:
+        return None
+    return {**totals, "_input_excludes_cache": True}
 
 
 def pi_context_tokens(messages: list[dict[str, Any]]) -> int | None:
@@ -1234,6 +1433,198 @@ def parse_agy_output(stdout_text: str, session_id_hint: str | None = None) -> di
     if isinstance(data, dict) and str(data.get("status")).lower() in ("error", "failed", "failure"):
         error = str(data.get("error") or text or data["status"])
     return {"session_id": session_id, "text": text, "usage": usage, "error": error}
+
+
+def parse_quick_output(stdout_text: str, session_id_hint: str | None = None) -> dict[str, Any]:
+    data: Any = None
+    for line in (stdout_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and ("status" in obj or "ok" in obj):
+            data = obj
+    session_id = session_id_hint
+    text = ""
+    error = None
+    if isinstance(data, dict):
+        parsed_sid = data.get("conversation_id")
+        if is_valid_session_id(parsed_sid):
+            session_id = parsed_sid
+        raw_text = data.get("text")
+        if isinstance(raw_text, str):
+            text = raw_text.strip()
+        status = data.get("status")
+        status_text = status.strip() if isinstance(status, str) else ""
+        detail = data.get("error")
+        detail_text = detail.strip() if isinstance(detail, str) else ""
+        if data.get("ok") is True and status == "ok":
+            error = None
+        elif status_text and detail_text:
+            error = f"{status_text}: {detail_text}"
+        elif detail_text:
+            error = detail_text
+        elif status_text:
+            error = status_text
+        else:
+            error = "quick CLI 返回失败"
+    else:
+        error = "quick CLI 未返回有效 JSON 结果"
+    return {"session_id": session_id, "text": text, "usage": None, "error": error}
+
+
+def _grok_usage(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    usage: dict[str, Any] = {}
+    for target, keys in (
+        ("input_tokens", ("input_tokens", "inputTokens")),
+        ("output_tokens", ("output_tokens", "outputTokens")),
+        ("cache_read_input_tokens", ("cache_read_input_tokens", "cacheReadTokens")),
+    ):
+        value = _nonneg_int(raw, *keys)
+        if value is not None:
+            usage[target] = value
+    if not usage:
+        return None
+    usage["_input_excludes_cache"] = True
+    return usage
+
+
+def _grok_error_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        for key in ("message", "error", "detail", "text", "result"):
+            text = _grok_error_text(value.get(key))
+            if text:
+                return text
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        parts = [_grok_error_text(item) for item in value]
+        return "; ".join(part for part in parts if part)
+    return ""
+
+
+def _grok_assistant_text(event: dict[str, Any]) -> str:
+    message = event.get("message")
+    if isinstance(message, dict):
+        content = message.get("content")
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            parts = [
+                block.get("text").strip()
+                for block in content
+                if isinstance(block, dict)
+                and block.get("type") == "text"
+                and isinstance(block.get("text"), str)
+                and block.get("text").strip()
+            ]
+            return "\n".join(parts)
+    text = event.get("text")
+    return text.strip() if isinstance(text, str) else ""
+
+
+def parse_grok_output(stdout_text: str, session_id_hint: str | None = None) -> dict[str, Any]:
+    stripped = (stdout_text or "").strip()
+    events: list[dict[str, Any]] = []
+    if stripped:
+        try:
+            whole = json.loads(stripped)
+        except json.JSONDecodeError:
+            whole = None
+        if isinstance(whole, dict):
+            events.append(whole)
+        elif isinstance(whole, list):
+            events.extend(item for item in whole if isinstance(item, dict))
+        else:
+            for line in stripped.splitlines():
+                candidate = line.strip()
+                if not candidate.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(candidate)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    events.append(obj)
+
+    session_id = session_id_hint
+    last_result: dict[str, Any] | None = None
+    last_assistant: dict[str, Any] | None = None
+    usage = None
+    error = None
+    for event in events:
+        for key in ("session_id", "sessionId"):
+            parsed_sid = event.get(key)
+            if is_valid_session_id(parsed_sid):
+                session_id = parsed_sid
+                break
+        kind = event.get("type")
+        if kind == "result":
+            last_result = event
+        elif kind == "assistant":
+            last_assistant = event
+        event_usage = _grok_usage(event.get("usage"))
+        if event_usage is not None:
+            usage = event_usage
+        if error is None and (kind == "error" or event.get("is_error") is True):
+            detail = (
+                event.get("error")
+                or event.get("message")
+                or event.get("result")
+                or event.get("text")
+                or event.get("detail")
+            )
+            detail_text = _grok_error_text(detail)
+            subtype = event.get("subtype")
+            if not detail_text:
+                detail_text = f"is_error ({subtype})" if subtype else "grok CLI 返回错误"
+            error = detail_text
+
+    text = ""
+    if last_result is not None:
+        for key in ("result", "text"):
+            value = last_result.get(key)
+            if isinstance(value, str) and value.strip():
+                text = value.strip()
+                break
+    if not text and last_assistant is not None:
+        text = _grok_assistant_text(last_assistant)
+    if not text:
+        for event in reversed(events):
+            for key in ("result", "text"):
+                value = event.get(key)
+                if isinstance(value, str) and value.strip():
+                    text = value.strip()
+                    break
+            if text:
+                break
+            candidate = _grok_assistant_text(event)
+            if candidate:
+                text = candidate
+                break
+    return {"session_id": session_id, "text": text, "usage": usage, "error": error}
+
+
+def parse_stream_json_output(
+    stdout_text: str,
+    session_id_hint: str | None = None,
+    *,
+    member_label: str = "cli",
+) -> dict[str, Any]:
+    parsed = parse_grok_output(stdout_text, session_id_hint=session_id_hint)
+    if parsed.get("error") == "grok CLI 返回错误" and member_label != "grok":
+        parsed["error"] = f"{member_label} CLI 返回错误"
+    if not parsed.get("text"):
+        stripped = (stdout_text or "").strip()
+        if stripped and not stripped.startswith("{"):
+            parsed["text"] = stripped
+    return parsed
 
 
 def is_resume_failure(returncode: int, stdout: str | None, stderr: str | None) -> bool:

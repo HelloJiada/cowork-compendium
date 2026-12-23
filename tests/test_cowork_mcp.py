@@ -16,6 +16,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from cowork import config, dispatch
+from cowork.taxonomy import get_model_capability
 from tests._helpers import patch_unpaused_team
 
 
@@ -45,7 +46,7 @@ def _load_mcp(test):
 
 class DispatchTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
+        patch_unpaused_team(self, headless=True, pm="deepseek")  # Codex is a worker in this scenario.
         self.quota_temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.quota_temp.cleanup)
         patcher = patch.object(dispatch.quota, "COOLDOWN_FILE", Path(self.quota_temp.name) / "quota.json")
@@ -60,21 +61,17 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(cfg['default_model'], 'gpt-5')
         self.assertEqual(cfg['effort_levels'], ['low', 'medium', 'high', 'xhigh', 'max'])
         for member in ('claude', 'claude_adb'):
-            defaults, metadata = dispatch.build_cli_command(member, 'prompt', '/fake')
+            defaults, metadata = dispatch.build_cli_command(member, 'prompt', '/fake', task_profile='development')
             self.assertEqual(defaults[-1], 'prompt')
             self.assertIn('--model', defaults)
             self.assertIn('gpt-5', defaults)
             self.assertIn('--effort', defaults)
             self.assertIn('medium', defaults)
             self.assertEqual(metadata['model'], 'gpt-5')
-            self.assertEqual(metadata['effort'], 'default (medium)')
+            self.assertEqual(metadata['effort'], 'medium (auto:development)')
             for effort in cfg['worker_effort_levels']:
-                with self.subTest(member=member, effort=effort):
-                    command, meta = dispatch.build_cli_command(member, 'prompt', '/fake', effort=effort)
-                    self.assertIn('gpt-5', command)
-                    self.assertIn(effort, command)
-                    self.assertEqual(meta['model'], 'gpt-5')
-                    self.assertEqual(meta['effort'], effort)
+                with self.assertRaisesRegex(ValueError, 'task_profile'):
+                    dispatch.build_cli_command(member, 'prompt', '/fake', task_profile='development', effort=effort)
             for kwargs in ({'model': 'sonnet'}, {'model': 'gpt-5-pro[2M]'}, {'effort': 'invalid'}):
                 with self.subTest(member=member, kwargs=kwargs), self.assertRaises(ValueError):
                     dispatch.build_cli_command(member, 'prompt', '/fake', **kwargs)
@@ -94,11 +91,12 @@ class DispatchTests(unittest.TestCase):
                         self.assertNotIn('[1M]', profile['model'])
             for model in cli['allowed_models']:
                 for effort in cli['worker_effort_levels']:
-                    cmd = build(model=model, effort=effort, task_profile='design')
-                    self.assertIn(model, cmd)
-                    self.assertIn(effort, cmd)
-            self.assertIn('low', build(task_profile='copy', model='gpt-5-pro'))
-            self.assertIn('gpt-5-vision', build(task_profile='design', effort='low'))
+                    with self.assertRaisesRegex(ValueError, 'task_profile'):
+                        build(model=model, effort=effort, task_profile='design')
+            with self.assertRaisesRegex(ValueError, 'task_profile'):
+                build(task_profile='copy', model='gpt-5-pro')
+            with self.assertRaisesRegex(ValueError, 'task_profile'):
+                build(task_profile='design', effort='low')
             self.assertIn('low', build(task_profile='organize', same_hypothesis_failures=1))
             self.assertIn('medium', build(task_profile='organize', same_hypothesis_failures=1,
                                         reasoning_insufficient=True))
@@ -108,11 +106,11 @@ class DispatchTests(unittest.TestCase):
                         dict(same_hypothesis_failures=2, effort='max'), dict(difficulty='bad'), dict(risk='bad'),
                         dict(task_profile='copy', long_context=True), dict(same_hypothesis_failures=-1)):
                 with self.assertRaises(ValueError):
-                    build(**bad)
+                    build(**{'task_profile': 'research', **bad})
 
     def test_worker_budget_and_capabilities(self):
         team = config.load_team()
-        for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw', 'antigravity', 'xiaolongbao', 'deepseek'):
+        for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw', 'antigravity', 'xiaolongbao', 'xiaohanbao', 'grok_ro', 'grok_rw', 'deepseek'):
             cli = team['members'][config.resolve_member_id(member, team)]['cli']
             def build(**kw):
                 if member == 'deepseek':
@@ -126,13 +124,14 @@ class DispatchTests(unittest.TestCase):
                         continue
                     cmd, meta = build(task_profile=profile)
                     self.assertEqual(meta['model'], row['model'])
-                    if row['model'] == 'gemini-flash':
+                    non_reasoning = not get_model_capability(row['model']).reasoning
+                    if non_reasoning:
                         self.assertNotIn('--thinking', cmd)
                     else:
                         self.assertEqual(meta['effort'].split()[0], row['effort'])
                     if member == 'antigravity':
                         self.assertNotIn('--effort', cmd)
-                    if row['model'] == 'gemini-flash':
+                    if non_reasoning:
                         with self.assertRaisesRegex(ValueError, '非推理模型'):
                             build(task_profile=profile, difficulty='max', risk='xhigh',
                                   reasoning_insufficient=True, same_hypothesis_failures=1)
@@ -142,9 +141,9 @@ class DispatchTests(unittest.TestCase):
                     self.assertNotIn(upgraded['effort'].split()[0], ('xhigh', 'max'))
             for effort in ('XHIGH', ' max '):
                 with self.assertRaisesRegex(ValueError, '主会话'):
-                    build(effort=effort)
+                    build(task_profile='development', effort=effort)
             with self.assertRaisesRegex(ValueError, '同一假设'):
-                build(same_hypothesis_failures=2)
+                build(task_profile='research', same_hypothesis_failures=2)
 
     def test_claude_profile_resume(self):
         for member in ('claude', 'claude_adb'):
@@ -166,16 +165,15 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(cfg['default_model'], 'gpt-5')
         self.assertEqual(cfg['effort_levels'], ['low', 'medium', 'high', 'xhigh', 'max'])
         for member in ('codex_ro', 'codex_rw'):
-            command, metadata = dispatch.build_cli_command(member, 'prompt', '/fake')
+            command, metadata = dispatch.build_cli_command(member, 'prompt', '/fake', task_profile='development')
             self.assertEqual(command[-5:], ['-m', 'gpt-5', '-c', 'model_reasoning_effort="medium"', 'prompt'])
             self.assertEqual(command[1:5], ['exec', '--skip-git-repo-check', '--sandbox', 'read-only' if member == 'codex_ro' else 'workspace-write'])
             self.assertEqual(metadata['model'], 'gpt-5')
-            self.assertEqual(metadata['effort'], 'default (medium)')
+            self.assertEqual(metadata['effort'], 'medium (auto:development)')
             for effort in cfg['worker_effort_levels']:
-                command, meta = dispatch.build_cli_command(member, 'prompt', '/fake', effort=effort)
-                self.assertEqual(command[-5:], ['-m', 'gpt-5', '-c', f'model_reasoning_effort="{effort}"', 'prompt'])
-                self.assertEqual(meta['effort'], effort)
-            for kwargs in ({'model': 'unknown-model'}, {'model': 'gpt-5-pro[1M]'}, {'effort': 'invalid'}):
+                with self.assertRaisesRegex(ValueError, 'task_profile'):
+                    dispatch.build_cli_command(member, 'prompt', '/fake', task_profile='development', effort=effort)
+            for kwargs in ({'model': 'terra'}, {'model': 'gpt-5-pro[1M]'}, {'effort': 'invalid'}):
                 with self.assertRaises(ValueError):
                     dispatch.build_cli_command(member, 'prompt', '/fake', **kwargs)
 
@@ -183,11 +181,11 @@ class DispatchTests(unittest.TestCase):
         final = json.dumps({'type': 'final', 'reason': {'kind': 'completed'}, 'text': 'ok'})
         with patch.object(dispatch, 'resolve_bin', return_value='/fake'), patch.object(dispatch.subprocess, 'run', return_value=Mock(returncode=0, stdout=final)) as run:
             self.assertIn('task_kind', dispatch.dispatch_deepseek('task'))
-            self.assertIn('[ERROR]', dispatch.dispatch_deepseek('task', author='deepseek', task_kind='code'))
-            self.assertIn('[ERROR]', dispatch.dispatch_deepseek('task', task_kind='image'))
+            self.assertIn('[ERROR]', dispatch.dispatch_deepseek('task', author='deepseek', task_kind='code', task_profile="development"))
+            self.assertIn('[ERROR]', dispatch.dispatch_deepseek('task', task_kind='image', task_profile="research"))
             run.assert_not_called()
-            self.assertEqual(dispatch.dispatch_deepseek('task', author='codex', task_kind='code', terminal=False), 'ok')
-            self.assertEqual(dispatch.dispatch_deepseek('task', author='codex', task_kind='research', terminal=False), 'ok')
+            self.assertEqual(dispatch.dispatch_deepseek('task', author='codex', task_kind='code', task_profile="development", terminal=False), 'ok')
+            self.assertEqual(dispatch.dispatch_deepseek('task', author='codex', task_kind='research', task_profile="research", terminal=False), 'ok')
             self.assertEqual(run.call_count, 2)
 
     def test_invalid_no_process_or_logs(self):
@@ -214,7 +212,7 @@ class DispatchTests(unittest.TestCase):
         self.enterContext(patch.object(dispatch, 'load_team', return_value=team))
         with patch.object(dispatch, 'resolve_bin', return_value='/fake/claude'), \
              patch.object(dispatch.subprocess, 'run', return_value=Mock(returncode=0, stdout='ok')) as run:
-            self.assertEqual(dispatch.dispatch_cli('claude', 'task', reviewer='deepseek', task_kind='code', terminal=False), 'ok')
+            self.assertEqual(dispatch.dispatch_cli('claude', 'task', reviewer='deepseek', task_kind='code', task_profile="development", terminal=False), 'ok')
         self.assertIs(run.call_args.kwargs['stdin'], dispatch.subprocess.DEVNULL)
 
     def test_static_patches(self):
@@ -223,7 +221,10 @@ class DispatchTests(unittest.TestCase):
             text = patch_path.read_text(encoding='utf-8')
             self.assertEqual(text, f'- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-reasoner\n    reasoningEffort: {level}\n')
 
-    def test_effort_by_task_kind(self):
+    def test_effort_by_task_kind_without_worker_profiles(self):
+        team = config.load_team()
+        for member in team['members'].values():
+            member.get('cli', {}).pop('task_profiles', None)
         standard = dict(script='low', research='medium', writing='medium', doc_review='medium',
                         code='medium', planning='medium', second_opinion='medium')
         expected_matrix = dict(claude=standard, codex_ro=standard, codex_rw=standard,
@@ -232,10 +233,10 @@ class DispatchTests(unittest.TestCase):
             for kind, level in routes.items():
                 with self.subTest(member=member, kind=kind):
                     if member == 'deepseek':
-                        cmd, meta = dispatch.build_deepseek_command('/fake', task_kind=kind)
+                        cmd, meta = dispatch.build_deepseek_command('/fake', task_kind=kind, team=team)
                         self.assertEqual(Path(cmd[cmd.index('--patch') + 1]).name, f'{level}.yml')
                     else:
-                        cmd, meta = dispatch.build_cli_command(member, 'task', '/fake', task_kind=kind)
+                        cmd, meta = dispatch.build_cli_command(member, 'task', '/fake', task_kind=kind, team=team)
                         if member == 'claude':
                             self.assertEqual(cmd[cmd.index('--effort') + 1], level)
                         else:
@@ -246,9 +247,9 @@ class DispatchTests(unittest.TestCase):
         for member in ('claude', 'codex_rw'):
             for effort in (' MAX ', 'xhigh'):
                 with self.assertRaisesRegex(ValueError, '主会话'):
-                    dispatch.build_cli_command(member, 'task', '/fake', effort=effort, task_kind='script')
-            _, meta = dispatch.build_cli_command(member, 'task', '/fake', task_kind='image')
-            self.assertEqual(meta['effort'], 'default (medium)')
+                    dispatch.build_cli_command(member, 'task', '/fake', effort=effort, task_kind='script', task_profile='script')
+            with self.assertRaisesRegex(ValueError, 'task_profile'):
+                dispatch.build_cli_command(member, 'task', '/fake', task_kind='image')
         cmd, meta = dispatch.build_deepseek_command('/fake', task_kind='image')
         self.assertEqual(meta['effort'], 'low')
         self.assertEqual(Path(cmd[cmd.index('--patch') + 1]).name, 'low.yml')
@@ -260,10 +261,10 @@ class DispatchTests(unittest.TestCase):
         with patch.object(dispatch, 'resolve_bin', return_value='/fake/claude'), \
              patch.object(dispatch.subprocess, 'run', return_value=Mock(returncode=0, stdout='ok')) as run, \
              self.assertLogs(dispatch.logger, level='INFO') as logs:
-            self.assertEqual(dispatch.dispatch_cli('claude', 'task', reviewer='deepseek', task_kind='planning', terminal=False), 'ok')
+            self.assertEqual(dispatch.dispatch_cli('claude', 'task', reviewer='deepseek', task_kind='planning', task_profile="requirements", terminal=False), 'ok')
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[cmd.index('--effort') + 1], 'medium')
-        self.assertIn('effort=medium (auto:planning)', '\n'.join(logs.output))
+        self.assertIn('effort=medium (auto:requirements)', '\n'.join(logs.output))
 
     def test_invalid_effort_by_task_kind(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -276,7 +277,7 @@ class DispatchTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'effort_by_task_kind'):
                         config.load_team(path)
 
-    def test_dispatch_effort_and_final(self):
+    def test_pm_deepseek_effort_and_final(self):
         for requested, level in ((None, 'low'), ('off', 'off'), (' LOW ', 'low'), ('high', 'high')):
             final = json.dumps({'type': 'final', 'reason': {'kind': 'completed'}, 'text': f' {level} '})
             with self.subTest(level=level), patch.object(dispatch, 'resolve_bin', return_value='/fake/deepseek'), \
@@ -297,15 +298,15 @@ class DispatchTests(unittest.TestCase):
 
     def test_cli_command_aliases_and_options(self):
         for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw'):
-            command, metadata = dispatch.build_cli_command(member, 'PROMPT', '/fake')
+            command, metadata = dispatch.build_cli_command(member, 'PROMPT', '/fake', task_profile="development")
             self.assertEqual(command[0], '/fake')
             self.assertEqual(command[-1], 'PROMPT')
             self.assertTrue(metadata['model'])
-        command, metadata = dispatch.build_cli_command('antigravity', 'PROMPT', '/fake')
+        command, metadata = dispatch.build_cli_command('antigravity', 'PROMPT', '/fake', task_profile="development")
         self.assertEqual(command[:3], ['/fake', '--print', 'PROMPT'])
         self.assertTrue(metadata['model'])
         command, _ = dispatch.build_cli_command(
-            'claude', 'prompt', '/fake', effort=' LOW ',
+            'claude', 'prompt', '/fake', task_profile="script",
             add_dirs=['/tmp'], allowed_tools=['Read'],
         )
         self.assertEqual(
@@ -325,7 +326,7 @@ class DispatchTests(unittest.TestCase):
              patch.object(dispatch, 'build_cli_command', wraps=real_build) as build, \
              patch.object(dispatch, 'resolve_bin', return_value='/fake/claude'), \
              patch.object(dispatch.subprocess, 'run', return_value=completed):
-            result = dispatch.dispatch_cli('claude', 'task', reviewer='deepseek', task_kind='code', terminal=False)
+            result = dispatch.dispatch_cli('claude', 'task', reviewer='deepseek', task_kind='code', task_profile="development", terminal=False)
         self.assertEqual(result, 'ok')
         load.assert_called_once_with()
         specs.assert_called_once()
@@ -354,7 +355,7 @@ class DispatchTests(unittest.TestCase):
 
 class McpAsyncDispatchTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
+        patch_unpaused_team(self, headless=True, pm="deepseek")  # Codex is a worker in this scenario.
 
     async def test_worker_budget_preflight(self):
         from cowork import mcp_server as m
@@ -363,7 +364,7 @@ class McpAsyncDispatchTests(unittest.IsolatedAsyncioTestCase):
                                (m.start_cli_job, ('deepseek_ro', 'task')), (m.start_cli_job, ('codex_ro', 'task'))]:
                 for options, expected in [(dict(effort='max'), '主会话'),
                                           (dict(same_hypothesis_failures=2), '同一假设')]:
-                    result = await tool(*args, task_kind='research', **options)
+                    result = await tool(*args, task_kind='research', task_profile='research', **options)
                     self.assertIn(expected, str(result))
             spawn.assert_not_called()
 
@@ -378,7 +379,7 @@ class McpAsyncDispatchTests(unittest.IsolatedAsyncioTestCase):
                 for k, v in options.items():
                     self.assertEqual(mock.call_args.kwargs[k], v)
         with patch.object(m._reviews.subprocess, 'Popen') as spawn:
-            result = await m.start_cli_job('claude', 'task', task_kind='research', main_cli='codex',
+            result = await m.start_cli_job('claude', 'task', task_kind='research', task_profile="research", main_cli='codex',
                 main_session_id='worker-test', same_hypothesis_failures=2)
             self.assertIn('同一假设', str(result))
             spawn.assert_not_called()
@@ -395,7 +396,7 @@ class McpAsyncDispatchTests(unittest.IsolatedAsyncioTestCase):
             return 'finished'
 
         with patch.object(mcp_server._dispatch, dispatch_name, side_effect=blocking), \
-             patch.object(mcp_server._locks, 'list_locks', return_value={'ok': True, 'pools': {}}):
+             patch.object(mcp_server._monitor, 'list_runs', return_value=[]):
             task = asyncio.create_task(tool(*args))
             for _ in range(100):
                 if started.is_set():
@@ -404,7 +405,7 @@ class McpAsyncDispatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(started.is_set())
             # Both unrelated tools must answer while the dispatch worker is blocked.
             self.assertTrue(mcp_server.check_role('codex', 'deepseek')['ok'])
-            self.assertTrue(mcp_server.pool_lock('status')['ok'])
+            self.assertTrue(mcp_server.monitor_runs()['ok'])
             release.set()
             self.assertEqual(await task, 'finished')
 
@@ -503,22 +504,11 @@ class McpAsyncDispatchTests(unittest.IsolatedAsyncioTestCase):
                 streamable_http_path='/mcp',
             )
 
-    async def test_pool_lock_acquire_dry_run(self):
-        mcp_server = _load_mcp(self)
-        real_acquire = mcp_server._locks.acquire_lock
-        legacy_team = {'pools': ['A', 'B']}
-        with tempfile.TemporaryDirectory() as tmp, \
-             patch.object(mcp_server._locks, 'acquire_lock', side_effect=lambda *a, **kw: real_acquire(*a, **kw, locks_dir=Path(tmp) / 'locks', team=legacy_team)):
-            result = mcp_server.pool_lock('acquire', pool='A', owner='claude', task_id='task', dry_run=True)
-            self.assertTrue(result['ok'])
-            self.assertTrue(result['would_acquire'])
-            self.assertFalse((Path(tmp) / 'locks').exists())
-
 
 
 class McpControlTests(unittest.TestCase):
     def setUp(self):
-        patch_unpaused_team(self)
+        patch_unpaused_team(self, headless=True)
 
     def test_control_tools(self):
         m = _load_mcp(self)
@@ -539,29 +529,23 @@ class McpControlTests(unittest.TestCase):
         with patch.object(m._cli, 'status', side_effect=RuntimeError('failure')):
             self.assertEqual(m.status()['severity'], 'S2')
 
-    def test_role_and_lock_runtime_error_contract(self):
+    def test_role_runtime_error_contract(self):
         m = _load_mcp(self)
-        with patch.object(m._gate, 'check_role', side_effect=RuntimeError('failure')), patch.object(m._locks, 'list_locks', side_effect=RuntimeError('failure')):
+        with patch.object(m._gate, 'check_role', side_effect=RuntimeError('failure')):
             self.assertFalse(m.check_role('claude', 'deepseek')['ok'])
-            self.assertFalse(m.pool_lock('status')['ok'])
-
-    def test_pool_lock_reclaim_forwarded(self):
-        m = _load_mcp(self)
-        with patch.object(m._locks, 'release_lock', return_value={'ok': True}) as call:
-            m.pool_lock('release', pool='A', reclaim_stale=True)
-        self.assertTrue(call.call_args.kwargs['reclaim_stale'])
 
     def test_tool_annotations(self):
         m = _load_mcp(self)
         tools = {tool.name: tool.annotations.model_dump(by_alias=True) for tool in asyncio.run(m.mcp.list_tools())}
+        self.assertTrue({'pool_lock', 'novel_gate'}.isdisjoint(tools))
         read_only = (
+            'monitor_runs',
             'probe_team', 'read_codex_review', 'read_job', 'check_role',
             'status', 'doctor', 'check_dispatch', 'check_review', 'check_delivery',
         )
         non_destructive = (
             'start_codex_review', 'start_cli_job', 'start_deepseek_job',
-            'dispatch_deepseek', 'pool_lock', 'quota', 'dispatch_cli', 'run_ego_browser',
-            'novel_gate',
+            'dispatch_deepseek', 'quota', 'dispatch_cli', 'run_ego_browser',
         )
         for name in read_only:
             self.assertTrue(tools[name]['readOnlyHint'], name)
@@ -732,13 +716,13 @@ class McpControlTests(unittest.TestCase):
              patch.object(reviews, 'STATE_DIR', Path(tmp)), \
              patch.object(reviews.quota, 'COOLDOWN_FILE', Path(tmp) / 'quota.json'):
             with patch.object(reviews.subprocess, 'Popen') as popen:
-                bad_cli = asyncio.run(m.start_cli_job('claude', 'hello', task_kind='code'))
+                bad_cli = asyncio.run(m.start_cli_job('claude', 'hello', task_kind='code', task_profile="development"))
                 bad_deepseek = asyncio.run(m.start_deepseek_job('hello'))
-                bad_cwd = asyncio.run(m.start_cli_job('claude', 'hello', cwd=str(Path(tmp) / 'missing'), reviewer='deepseek', task_kind='code'))
+                bad_cwd = asyncio.run(m.start_cli_job('claude', 'hello', cwd=str(Path(tmp) / 'missing'), reviewer='deepseek', task_kind='code', task_profile="development"))
                 bad_legacy_prompt = asyncio.run(m.start_codex_review('', task_kind='doc_review'))
                 bad_legacy_cwd = asyncio.run(m.start_codex_review('hello', cwd=str(Path(tmp) / 'missing'), task_kind='doc_review'))
                 bad_kind = reviews.start_job('invalid', timeout_sec=10)
-                bad_timeout = reviews.start_job('cli', member='claude', prompt='hi', reviewer='deepseek', task_kind='code', timeout_sec=0)
+                bad_timeout = reviews.start_job('cli', member='claude', prompt='hi', reviewer='deepseek', task_kind='code', task_profile="development", timeout_sec=0)
             self.assertIn('reviewer', bad_cli['error'])
             self.assertIn('task_kind', bad_deepseek['error'])
             self.assertIn('工作目录', bad_cwd['error'])
@@ -751,7 +735,7 @@ class McpControlTests(unittest.TestCase):
                 self.assertEqual(db.execute('SELECT count(*) FROM reviews').fetchone()[0], 0)
 
             with patch.object(reviews.subprocess, 'Popen', side_effect=OSError('spawn boom')):
-                spawn_err = asyncio.run(m.start_cli_job('claude', 'hello', reviewer='deepseek', task_kind='code', timeout_sec=60))
+                spawn_err = asyncio.run(m.start_cli_job('claude', 'hello', reviewer='deepseek', task_kind='code', task_profile="development", timeout_sec=60))
             self.assertIn('启动后台任务进程失败', spawn_err['error'])
             with reviews.database() as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM reviews').fetchone()[0], 0)
@@ -766,10 +750,10 @@ class McpControlTests(unittest.TestCase):
             with patch.object(reviews.subprocess, 'Popen', side_effect=fake_popen), \
                  patch.object(reviews, '_ps', side_effect=[start, 'S ' + start, start]):
                 cli_started = asyncio.run(m.start_cli_job(
-                    'claude', 'implement slice', reviewer='deepseek', task_kind='code', timeout_sec=120,
+                    'claude', 'implement slice', reviewer='deepseek', task_kind='code', task_profile="development", timeout_sec=120,
                 ))
                 deepseek_started = asyncio.run(m.start_deepseek_job(
-                    'review diff', author='claude', task_kind='code', effort='high', timeout_sec=180,
+                    'review diff', author='claude', task_kind='code', task_profile="core_review", timeout_sec=180,
                 ))
             self.assertIn('job_id', cli_started)
             self.assertIn('job_id', deepseek_started)
@@ -825,6 +809,12 @@ class McpControlTests(unittest.TestCase):
             ev = root / 'fallback.md'
             ev.write_text('verified fallback', encoding='utf-8')
             state_dir = root / 'state'
+            # Detached workers import a fresh config. Give the child its own test-only team.json.
+            import shutil
+            shutil.copytree(SRC / 'cowork', root / 'src' / 'cowork', ignore=shutil.ignore_patterns('__pycache__'))
+            (root / 'config').mkdir()
+            (root / 'config' / 'team.json').write_text(json.dumps(config.load_team()), encoding='utf-8')
+            self.enterContext(patch.object(reviews, '__file__', str(root / 'src' / 'cowork' / 'reviews.py')))
 
             with patch.dict(os.environ, {'HOME': str(root), 'COWORK_USAGE_FILE': str(root / 'usage.jsonl')}), \
                  patch.object(reviews, 'STATE_DIR', state_dir), \
@@ -835,7 +825,7 @@ class McpControlTests(unittest.TestCase):
                     os.chdir(root)
                     ok_job = asyncio.run(m.start_cli_job(
                         'antigravity', 'PING', cwd='.', timeout_sec=30,
-                        reviewer='deepseek', task_kind='code',
+                        reviewer='deepseek', task_kind='code', task_profile="development",
                         fallback_reason='test_real_detached', fallback_evidence=str(ev),
                         allow_self_cli=True, terminal=False,
                     ))
@@ -849,7 +839,7 @@ class McpControlTests(unittest.TestCase):
 
                 fail_job = asyncio.run(m.start_cli_job(
                     'antigravity', 'FAIL_NOW', cwd=str(root), timeout_sec=30,
-                    reviewer='deepseek', task_kind='code',
+                    reviewer='deepseek', task_kind='code', task_profile="development",
                     fallback_reason='test_real_detached', fallback_evidence=str(ev),
                     allow_self_cli=True, terminal=False,
                 ))
@@ -860,7 +850,7 @@ class McpControlTests(unittest.TestCase):
 
                 timeout_job = asyncio.run(m.start_cli_job(
                     'antigravity', 'SLEEP_NOW', cwd=str(root), timeout_sec=1,
-                    reviewer='deepseek', task_kind='code',
+                    reviewer='deepseek', task_kind='code', task_profile="development",
                     fallback_reason='test_real_detached', fallback_evidence=str(ev),
                     allow_self_cli=True, terminal=False,
                 ))
@@ -1023,9 +1013,9 @@ class McpControlTests(unittest.TestCase):
         import os
         import subprocess
         script = ROOT / 'tools' / 'restart_cowork_http_mcp.sh'
-        py_bin = str(ROOT / 'tools' / '.venv' / 'bin' / 'python')
+        py_bin = sys.executable
         entry = str(ROOT / 'tools' / 'cowork_mcp.py')
-        env_lib = dict(os.environ, COWORK_MCP_LIB_ONLY='1', COWORK_MCP_PORT='18765')
+        env_lib = dict(os.environ, COWORK_MCP_LIB_ONLY='1', COWORK_MCP_PORT='18765', COWORK_MCP_PYTHON=py_bin)
 
         # 1. Isolated PID validation: 0, negative, and non-numeric must be rejected without signaling.
         for bad_pid in ('0', '-1', 'abc', ''):
@@ -1083,6 +1073,7 @@ class McpControlTests(unittest.TestCase):
                         PATH=f'{fake_bin}:{os.environ.get("PATH", "")}',
                         COWORK_MCP_PORT='18765',
                         COWORK_MCP_PID_FILE=str(pid_file),
+                        COWORK_MCP_PYTHON=py_bin,
                     )
                     res = subprocess.run(['bash', str(script)], capture_output=True, text=True, env=env)
                     self.assertNotEqual(res.returncode, 0)
@@ -1100,7 +1091,7 @@ class McpControlTests(unittest.TestCase):
             'ok': True,
             'url': 'http://loopback.test/mcp',
             'tool_count': 18,
-            'tools': sorted(list(m._REQUIRED_ASYNC_TOOLS) + ['novel_gate']),
+            'tools': sorted(list(m._REQUIRED_ASYNC_TOOLS) + ['monitor_runs']),
             'missing_required_tools': [],
             'runtime': {'pid': 71631, 'stale': False, 'boot_sha256': 'a' * 64, 'disk_sha256': 'a' * 64},
             'expected_pid': 71631,
@@ -1118,7 +1109,13 @@ class McpControlTests(unittest.TestCase):
         self.assertEqual(res['l2_concurrency']['succeeded'], 6)
         self.assertEqual(res['l2_concurrency']['failed'], 0)
         self.assertTrue(res['l3_contract']['ok'])
-        self.assertTrue(res['l3_contract']['has_novel_gate'])
+        self.assertTrue(res['l3_contract']['has_monitor_runs'])
+        missing_monitor = dict(l1_ok, tools=list(m._REQUIRED_ASYNC_TOOLS))
+        with patch.object(m, 'probe_http_mcp', return_value=missing_monitor), \
+             patch.object(m, '_single_e2e_tool_call', side_effect=fake_call):
+            rejected = m.probe_http_mcp_e2e('http://loopback.test/mcp', expected_pid=71631)
+        self.assertFalse(rejected['ok'])
+        self.assertFalse(rejected['l3_contract']['has_monitor_runs'])
 
         # doctor --e2e fails cleanly when HTTP MCP is offline.
         with patch.object(cowork_cli, '_http_mcp_health', return_value={'running': False, 'pid': None, 'ok': True, 'stale': False}):
@@ -1132,101 +1129,6 @@ class McpControlTests(unittest.TestCase):
             doc_online = cowork_cli.doctor(e2e=True)
         e2e_call.assert_called_once()
         self.assertTrue(doc_online['e2e']['ok'])
-
-
-class NovelGateTests(unittest.TestCase):
-    def _make_studio(self, tmp: str) -> tuple[Path, Path]:
-        studio = (Path(tmp) / 'writing-project').resolve()
-        book = studio / '长篇' / '测试书目'
-        vol = book / '正文' / '第一卷'
-        vol.mkdir(parents=True)
-        (studio / 'manage.py').write_text('# stub\n', encoding='utf-8')
-        (studio / '.active-book').write_text('长篇/测试书目\n', encoding='utf-8')
-        (vol / '第110章 坡肩断了.md').write_text('测试正文\n', encoding='utf-8')
-        (vol / '第111章 脚下那条路.md').write_text('测试正文\n', encoding='utf-8')
-        return studio, book
-
-    def test_gate_runs_check_and_score_with_structured_args(self):
-        from cowork import novel_gate
-        with tempfile.TemporaryDirectory() as tmp:
-            studio, book = self._make_studio(tmp)
-            calls = []
-
-            def fake_run(cmd, **kwargs):
-                calls.append((cmd, kwargs))
-                self.assertFalse(kwargs['shell'])
-                self.assertEqual(kwargs['cwd'], str(studio))
-                return Mock(returncode=0, stdout=json.dumps({'ok': True, 'cmd': cmd[3]}), stderr='')
-
-            with patch.object(novel_gate.subprocess, 'run', side_effect=fake_run):
-                res = novel_gate.run_novel_gate('gate', chapters=[110, 111], studio_root=studio)
-
-            self.assertTrue(res['ok'])
-            self.assertEqual(res['book'], '长篇/测试书目')
-            self.assertEqual(len(res['chapters']), 2)
-            self.assertEqual(len(calls), 4)
-            self.assertEqual(calls[0][0][3], 'check-chapter')
-            self.assertIn('--guardrails', calls[0][0])
-            self.assertIn('--json', calls[0][0])
-            self.assertEqual(calls[1][0][3:7], ['score-100', '--project-root', str(book), '--chapter'])
-            self.assertEqual(calls[1][0][7], '110')
-
-    def test_compile_daily_status_fact_prep_and_fact_submit(self):
-        from cowork import novel_gate
-        with tempfile.TemporaryDirectory() as tmp:
-            studio, book = self._make_studio(tmp)
-            receipt = book / 'ch110_fact.json'
-            receipt.write_text('{"chapter": 110}\n', encoding='utf-8')
-            cmds = []
-
-            def fake_run(cmd, **_kwargs):
-                cmds.append(cmd[3:])
-                return Mock(returncode=0, stdout='{"ok": true}', stderr='')
-
-            with patch.object(novel_gate.subprocess, 'run', side_effect=fake_run):
-                self.assertTrue(novel_gate.run_novel_gate('compile', studio_root=studio)['ok'])
-                self.assertTrue(novel_gate.run_novel_gate('daily_status', studio_root=studio)['ok'])
-                self.assertTrue(novel_gate.run_novel_gate('fact_prep', chapters=[110], studio_root=studio)['ok'])
-                self.assertTrue(novel_gate.run_novel_gate('fact_submit', receipt_path='ch110_fact.json', studio_root=studio)['ok'])
-                self.assertTrue(novel_gate.run_novel_gate('status', studio_root=studio)['ok'])
-
-            self.assertEqual(cmds[0], ['compile', '--project-root', str(book), '--json'])
-            self.assertEqual(cmds[1], ['daily-status', '--project-root', str(book), '--json'])
-            self.assertEqual(cmds[2], ['fact-prep', '--project-root', str(book), '--chapter', '110', '--json'])
-            self.assertEqual(cmds[3], ['fact-submit', '--project-root', str(book), str(receipt.resolve()), '--json'])
-            self.assertEqual(cmds[4], ['status', '--json'])
-
-    def test_validation_and_path_escape_rejected(self):
-        from cowork import novel_gate
-        with tempfile.TemporaryDirectory() as tmp:
-            studio, _book = self._make_studio(tmp)
-            outside = Path(tmp) / 'outside.json'
-            outside.write_text('{}\n', encoding='utf-8')
-            with patch.object(novel_gate.subprocess, 'run') as run:
-                self.assertFalse(novel_gate.run_novel_gate('rm_rf', studio_root=studio)['ok'])
-                self.assertFalse(novel_gate.run_novel_gate('check', chapters=[], studio_root=studio)['ok'])
-                self.assertFalse(novel_gate.run_novel_gate('check', chapters=[True], studio_root=studio)['ok'])
-                self.assertFalse(novel_gate.run_novel_gate('check', chapters=[999], studio_root=studio)['ok'])
-                self.assertFalse(novel_gate.run_novel_gate('compile', book='../escape', studio_root=studio)['ok'])
-                self.assertFalse(novel_gate.run_novel_gate('fact_submit', receipt_path=str(outside), studio_root=studio)['ok'])
-                self.assertFalse(novel_gate.run_novel_gate('status', timeout_sec=True, studio_root=studio)['ok'])
-                run.assert_not_called()
-
-    def test_mcp_novel_gate_delegates(self):
-        m = _load_mcp(self)
-        self.assertTrue(inspect.iscoroutinefunction(m.novel_gate))
-        with patch.object(m._novel_gate, 'run_novel_gate', return_value={'ok': True, 'action': 'gate'}) as call:
-            result = asyncio.run(m.novel_gate('gate', chapters=[110, 111], profile='apocalypse'))
-        self.assertEqual(result, {'ok': True, 'action': 'gate'})
-        call.assert_called_once_with(
-            'gate',
-            chapters=[110, 111],
-            book=None,
-            receipt_path=None,
-            profile='apocalypse',
-            guardrails=True,
-            timeout_sec=120,
-        )
 
 
 if __name__ == '__main__':

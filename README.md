@@ -1,120 +1,195 @@
-# The Co-Work Compendium
+<div align="center">
 
-**简体中文** | [English](README.en.md)
+# Co-Work Compendium · 共事录
 
-**一套可直接复制的多 AI 协作模板和开源中台：让多个助手按同一套流程拆单、分工、互审、留痕，最后交付一个有据可查的结果。**
+**面向个人与独立开发者的多 Agent 协同中台（Code-First Hub + Native macOS HUD + Live Web SSE Console）**
 
-不绑定任何具体厂商或模型——工具可插拔，规则不变。
+[![Version](https://img.shields.io/badge/version-3.0.0-10b981?style=flat-square)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3b82f6?style=flat-square)](pyproject.toml)
+[![macOS HUD](https://img.shields.io/badge/macOS_HUD-Swift_6_Native-000000?style=flat-square&logo=swift&logoColor=white)](#native-macos-桌面胶囊-hud)
+[![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%2F_stdio-8b5cf6?style=flat-square)](#快速开始)
+[![Tests](https://img.shields.io/badge/tests-476_passed-22c55e?style=flat-square)](tests/)
+[![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
-[可视化总览（GitHub Pages）](https://hellojiada.github.io/cowork-compendium/) · [离线页面](docs/index.html)
+[简体中文](README.md) · [English](README.en.md) · [版本日志](CHANGELOG.md) · [互动团队图谱](docs/index.html) · [常见问题](FAQ.md)
+
+<br/>
+
+<img src="docs/assets/showcase/hero-overview.png" alt="Co-Work Compendium v3.0 Overview" width="100%" />
+
+</div>
 
 ---
 
-## 它解决什么
+## 为什么做共事录？
 
-同时用几个 AI 干活，通常会在四个地方出问题：
+当你同时手握多个 AI CLI / 模型订阅（Antigravity、Claude Code、Codex、DeepSeek、Doubao、CodeBuddy、AWS Quick、Grok、Pi / Gemini）时，真正的痛点不是「缺模型」，而是：
 
-| 常见问题 | 本模板的对策 |
-|---|---|
-| 谁该做什么没定，任务临时乱派 | **路由硬门禁**：动手前先判个人执行还是团队执行 |
-| 两个助手同时改了同一个文件，相互覆盖 | **单写者制**：同一文件同一时间只允许一人写 |
-| 审查变成重写，改坏了分不清责任 | **只读互审**：最多两轮，只报 S1/S2 真问题 |
-| 结论没有依据，跑没跑过说不清 | **透明留痕 + 机检验收**：派单、原始回复、审查意见全部落 `thread.md` |
+- **黑盒失控**：谁在执行任务、运行了多久、烧了多少 Token、卡死了没有，全靠翻终端；
+- **盲目互审**：同一个模型自己写完自己点点头，低级边界 Bug 一路放行；
+- **额度撞墙**：A 会话刚把某个 CLI 额度打满，B 会话不知道，继续派单反复撞 `429`；
+- **模板臃肿**：靠几百行 Markdown 约束 AI，不如用零依赖 Python 门禁 + 原生桌面 HUD 直接把规则跑成代码。
 
-## 核心机制
+**Co-Work Compendium v3.0** 用「**一套可执行的 Code-First 中台 + 一个悬浮在屏幕顶部的原生 macOS 极简胶囊 + 一个零构建实时 Web SSE 控制台**」，把多 Agent 协同做成看得见、摸得着、可一键前置接管的桌面级工作台。
 
-- **路由硬门禁** — 新任务、以及改变目标/范围/做法的指令，先判断个人执行还是团队执行，再动工具。个人执行须同时满足：目标明确、动作确定且返工成本低、无对外影响。
-- **六步闭环** — 拆单 → 派单 → 执行 → 只读互审 → 透明留痕与机检验收 → 精炼交付。
-- **单写者制** — 并行任务先划清文件边界，同一文件同一时间只有一名成员写入。
-- **活性约定** — 派单写明回执要求、完成预期，以及**探活方式与安全隔离方式**。没有回应只等于「未确认收到」，不等于没在执行：先探活，且在确认原写者已停止或写入已核验隔离之前，只准备独立副本，不把同一目标交给第二个写者。
-- **熔断与写锁回收** — 中止声明不等于撤销写权限。接管前须确认原写者已停止、或写入权限/工作副本已核验隔离；快照与清理必须保留既有改动，不覆盖他人已完成的工作。
-- **审查有界** — 最多两轮只读互审，只报 S1/S2 真问题，由原执行人修复。
-- **视觉门禁** — 先定视觉锚点（`visual_spec.md`）→ 审最小可渲染切片的实机图 → 双绿灯终验。涉及交互或动效时，除证据外还须证明结果符合验收标准。
-- **失败换人（带隔离前置）** — 成员调用失败一次即换人，不在同一个报错上反复重试；但换人前须确认原执行者已停止、或写入权限/工作副本已核验隔离，未达成前只准备独立副本，不并发接管同一目标（细节见 SOP「熔断与写锁回收」）。
-- **口径声明** — 每次交付开篇注明「个人建议」还是「团队合议」，并如实报告验证结果。
-- **红绿灯边界** — 绿灯按既定范围执行；黄灯先给结论、选项和推荐，等决策；红灯须获得当次明确同意。
-- **暂停即停** — 收到暂停指令立即停手、保留现状。
-- **成员可插拔** — 按任务性质与当前可用性选择成员，职责不固定绑定到某个工具。
+---
+
+## 动态演示（GIF & 高清视频）
+
+<div align="center">
+
+### 原生 macOS 胶囊实录：折纸飞机派单 → 9 成员总览 → 详情卡 → 跨家族复核返航
+
+<img src="docs/assets/showcase/pill-demo.gif" alt="Co-Work Compendium v3.0 Live macOS Pill Demo" width="820" />
+
+<br/>
+
+> **完整 1080p 演示视频（23.5s · 含原生胶囊 / Web SSE 控制台 / 互动图谱 / CLI 门禁）**：
+> - 直接查看仓库视频文件：[`docs/assets/showcase/demo-v3.mp4`](docs/assets/showcase/demo-v3.mp4)
+> - 或前往 **[GitHub Release v3.0.0](https://github.com/HelloJiada/cowork-compendium/releases/tag/v3.0.0)** 在线播放高清成片
+
+</div>
+
+---
+
+## v3.0 核心特性一览
+
+| 模块 | 核心能力 | 入口 |
+| :--- | :--- | :--- |
+| **Native macOS 桌面胶囊 HUD** | 纯 Swift 6 + SwiftUI 编译（零第三方依赖），悬浮顶部可左右拖拽；9 CLI 成员标识图标 + 动态额度进度环（绿/黄/红/虚线置灰）+ 派单折纸飞机曲线飞行 + 实时对话气泡 + K/M/B 计数 + 24h Tokens 柱图 | `python3 -B manage.py pill start` |
+| **实时 Web SSE 控制台** | 零构建单文件 HTML + SSE 推送，明暗双主题；实时派单流、9 CLI 成员健康矩阵、交付首过率、综合缓存命中率、今日 Token 堆叠消耗与日志尾流 | `python3 -B manage.py ui` |
+| **9 CLI + 2 Web 可插拔适配层** | 统一 `WorkerAdapter` 协议覆盖 Antigravity / Claude / Codex / DeepSeek / Doubao / CodeBuddy / AWS Quick / Grok / Gemini Pi 共 9 个 CLI 成员（另配 Google Flow / ChatGPT Web 2 个可选媒体渠道），默认原生非交互流 + 100% 真实 usage 落账 | [`src/cowork/adapters/`](src/cowork/adapters/) |
+| **额度探针 + 自动冷却 + 高峰避让** | 对接官方额度/余额探针；任意会话撞到 `429 / usage limit` 自动写入跨会话共享冷却（`state/quota_cooldowns.json`），支持工作日高峰时段软避让（`avoid_windows`） | `manage.py quota` / `manage.py status --json` |
+| **一键前置 Terminal 接管** | 胶囊或 Web 控制台点击 **`接管 ↗`**（或运行 `manage.py resume`），自动用原会话 ID 拉起 macOS Terminal 并置顶到最前窗口，随时人工接管续聊 | `manage.py resume --task-id <ID>` |
+| **Code-First 硬门禁 & 极简瘦身** | 派单前强校验跨家族异构复核（`gate check-role`）、交付前强校验任务卡 + 作者日志 + 复核回执（`gate check-delivery`）；v3.0 移除旧 SQLite 镜像与终端屏幕抓取，净减 **7,700+ 行**，改用 `(inode, mtime_ns, size)` 进程内并发安全缓存 | `manage.py gate` / `manage.py check --json` |
+
+---
+
+## 视觉画廊
+
+<table>
+  <tr>
+    <td colspan="2" align="center">
+      <b>原生 macOS 胶囊 · 折纸飞机派单飞行 + 实时对话气泡</b><br/><br/>
+      <img src="docs/assets/showcase/pill-flight.png" alt="macOS Pill Origami Flight" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <b>9 成员团队总览（额度进度条 / K·M·B 计数 / 24h Tokens）</b><br/><br/>
+      <img src="docs/assets/showcase/pill-team.png" alt="macOS Pill Team Overview" width="100%" />
+    </td>
+    <td width="50%" align="center" valign="top">
+      <b>单成员详情卡（官方余额 / 缓存命中率 / 前置 Terminal 接管 ↗）</b><br/><br/>
+      <img src="docs/assets/showcase/pill-member.png" alt="macOS Pill Member Detail" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <b>实时 Web SSE 控制台（暗色模式 · 实时流已连接）</b><br/><br/>
+      <img src="docs/assets/showcase/web-dashboard.png" alt="Live Web SSE Dashboard" width="100%" />
+    </td>
+    <td width="50%" align="center" valign="top">
+      <b>可离线打开的互动团队图谱（9 CLI 成员极简几何线描图标）</b><br/><br/>
+      <img src="docs/assets/showcase/docs-compendium.png" alt="Interactive Compendium" width="100%" />
+    </td>
+  </tr>
+</table>
+
+---
 
 ## 快速开始
 
-1. 把本仓库的文件复制进你自己的协作仓库根目录。
-2. 按需填写 `Team.template.md`（成员与通道）和 `PROJECTS.template.md`（项目登记）；把 `SOP.template.md` 作为流程基线。
-3. 把 `GLOBAL_RULE.snippet.md` 的内容加入你常用助手的全局规则文件（如 `AGENTS.md`、`CLAUDE.md` 之类），让规则在每次会话都生效。
-4. 开始一个中型或大型任务时，按 `tasks/README.md` 建日期任务目录，先写 `brief.md`，再派单、留痕、验收、交付。视觉与交互类任务另需先写 `visual_spec.md`（模板：`tasks/visual_spec.template.md`）再开工。
+### 1. 环境要求
 
-完整的端到端示例（一个真实形状的功能任务怎么从头走到尾）和新手最常见的 10 个坑，见 **[FAQ.md](FAQ.md)**。
+- **Python 3.10+**（核心 CLI、门禁、账本、路由、测试与 Web 控制台仅依赖标准库；如需 MCP Streamable HTTP 桥接可创建可选虚拟环境 `tools/.venv`）
+- **macOS 14+ & Swift 6 (`swiftc`)**（仅运行原生桌面胶囊 HUD 时需要）
+- 按需安装你实际使用的成员 CLI（缺哪个就不启用哪个，在 [`config/team.json`](config/team.json) 中按需开关 `paused`）
 
-## 运行开源中台
-
-在仓库根目录用 Python 3.10+ 查看团队、路由和门禁。核心 CLI 无第三方依赖。
+### 2. 一分钟上手
 
 ```bash
+git clone https://github.com/HelloJiada/cowork-compendium.git
+cd cowork-compendium
+
+# 1. 环境体检 & 全量自检（含 Swift 6 胶囊编译校验）
+python3 -B manage.py doctor --json
+python3 -B manage.py check --json
+
+# 2. 查看当前实时 PM、9 成员可用性、冷却与路由推荐
 python3 -B manage.py status --json
-python3 -B manage.py guide --json
-python3 -B manage.py gate check-role --author claude --reviewer deepseek
+
+# 3. 启动实时 Web SSE 控制台（自动绑定本机回环地址）
+python3 -B manage.py ui
+
+# 4. 启动原生 macOS 顶部悬浮胶囊 HUD（自动编译并连接本机中台）
+python3 -B manage.py pill start
 ```
 
-- [`src/cowork/`](src/cowork/) 实现配置校验、任务分类与路由、派单、PM 看板、会话绑定、额度与缓存。[`manage.py`](manage.py) 是本地 CLI 入口。
-- [`gate.py`](src/cowork/gate.py) 和 [`dispatch.py`](src/cowork/dispatch.py) 执行 Code-First 门禁、角色检查和交付证据校验。复核走跨家族只读通道。大米饭使用 `deepseek_ro` 复核，`deepseek_rw` 限通过门禁的代码与脚本任务。
-- [`mcp_server.py`](src/cowork/mcp_server.py) 暴露同步派单、异步任务、只读审查和门禁工具。安装可选依赖 `python3 -m pip install -e '.[mcp]'` 后，以 `python3 -B tools/cowork_mcp.py --transport stdio` 接入本地 MCP 客户端。HTTP 入口及工具见 [功能索引](references/feature-map.md)。
-- [`config/team.json`](config/team.json) 定义脱敏后的成员、模型、审核家族与路由，[`config/guide.json`](config/guide.json) 提供协作指南。成员默认启用，实际派单需要安装并配置对应 CLI。运行产物保存在 `state/`、`runs/` 等本地目录。
-
-## 可视化总览
-
-直接双击 `docs/index.html` 可离线浏览成员、任务路由、审核机制与模型配置。页面随附 SVG 和 Mermaid。部署 GitHub Pages 时选择分支的 `/docs` 目录作为来源。
+### 3. 团队协作闭环命令
 
 ```bash
-python3 -B tools/sync_code_first_skill.py
+# 建任务卡（仅生成 tasks/<task_id>/brief.md）
+python3 -B manage.py pm start --task-id feat-oauth-pkce \
+  --goal "实现 OAuth PKCE 令牌刷新与并发锁" \
+  --author antigravity --reviewer doubao --task-kind code
+
+# 派单前角色与跨家族硬门禁
+python3 -B manage.py gate check-role --author antigravity --reviewer doubao
+
+# 实时监控在途派单 & 需要插手时一键前置打开 Terminal 续接原会话
+python3 -B manage.py monitor
+python3 -B manage.py resume --task-id feat-oauth-pkce
+
+# 交付前强验任务卡 + 作者日志 + 跨家族只读复核回执
+python3 -B manage.py gate check-delivery --task-id feat-oauth-pkce --attempt-id <attempt_id>
+
+# 按需重新生成离线互动图谱（docs/index.html）
 python3 -B tools/render_compendium_html.py --out docs/index.html
 ```
 
-公开页面由仓库配置生成，排除本机会话和额度状态。
+---
 
-## 目录结构
+## 仓库结构（v3.0 瘦身版）
 
 ```text
-.
-├── README.md                  # 本文件（简体中文）
-├── README.en.md               # 英文版说明（English）
-├── FAQ.md                     # 5 分钟实战案例 + 10 个避坑 FAQ
-├── SOP.template.md            # 协作规程模板（六步闭环、红绿灯、留痕）
-├── Team.template.md           # 团队成员与通道模板（占位符填写）
-├── PROJECTS.template.md       # 项目登记模板
-├── GLOBAL_RULE.snippet.md     # 可粘贴进全局规则文件的精简片段
-├── manage.py                  # CLI 入口
-├── src/cowork/                # 协作中台、Code-First 门禁和 MCP Server
-├── config/                    # 成员、路由、指南和 DeepSeek 配档
-├── .agents/skills/            # Code-First 协作技能
-├── references/                # 功能与入口索引
-├── tools/                     # MCP 启动、配置同步和页面生成
-├── tests/                     # 单元测试
-├── docs/                      # GitHub Pages 与离线资源
-├── CONTRIBUTING.md            # 参与贡献的方式与要求
-├── CHANGELOG.md               # 版本变更记录
-├── LICENSE                    # MIT
-├── .gitignore
-└── tasks/
-    ├── README.md              # 任务留痕目录规范（brief / thread / report / visual_spec 模板说明）
-    └── visual_spec.template.md # 视觉基线模板（视觉与交互类任务）
+cowork-compendium/
+├── manage.py                       # 统一 CLI 入口（status / pm / gate / quota / monitor / resume / ui / pill / check）
+├── config/
+│   ├── team.json                   # 9 CLI 成员 + 2 Web 媒体渠道、家族、模型档位、高峰避让窗口、路由与门禁策略（单一事实源）
+│   ├── guide.json                  # 团队协作指南与规则元数据
+│   └── deepseek_patches/           # DeepSeek 思考深度配置补丁
+├── src/cowork/
+│   ├── cli.py / mcp_server.py      # 命令行 & MCP Streamable HTTP / stdio 桥接
+│   ├── dispatch.py / router.py     # 统一原生非交互派单、路由评分与按任务选模
+│   ├── gate.py / pm.py / reviews.py# 跨家族门禁、任务卡看板与复核回执解析
+│   ├── quota.py / provider_quota.py# 跨会话自动冷却、低额度标记、高峰避让与官方额度探针
+│   ├── budget.py / sessions.py     # 线程安全 (inode, mtime_ns, size) 内存缓存账本 & 会话绑定
+│   ├── monitor.py / terminal.py    # 实时流事件摘要 & macOS Terminal 前置接管
+│   ├── dashboard.py / dashboard.html# 零构建实时 Web SSE 控制台
+│   ├── adapters/                   # 9 成员插件适配器（antigravity / claude / codex / deepseek / doubao / codebuddy / quick / grok / pi）
+│   └── pill/
+│       ├── CoWorkPill.swift        # 原生 Swift 6 + SwiftUI 顶部悬浮胶囊（折纸飞机 / 气泡 / 详情卡 / 24h 图表）
+│       ├── manager.py              # 胶囊指纹构建、启停与开机自启管理
+│       └── assets/                 # 胶囊成员标识图标素材
+├── docs/
+│   ├── index.html                  # 可离线打开的互动团队图谱
+│   └── assets/
+│       ├── members/                # 9 枚极简几何单色线描 SVG
+│       └── showcase/               # v3.0 高清截图、动态 GIF 与 1080p 演示视频
+├── tools/                          # MCP 重启脚本、图谱渲染器、Skill 同步工具
+├── tests/                          # 476 项单元与集成测试（含 Swift 6 编译检查）
+└── *.template.md / FAQ.md          # 可直接复用的 SOP / 团队档案 / 任务留痕模板
 ```
 
-## 别把私人日志推到公开仓库
+---
 
-`.gitignore` 默认忽略 `tasks/20*`，只保留 `tasks/README.md`。但它**不会**忽略已经被跟踪的历史文件：把本模板套用到已有仓库时，发布前先自查：
+## 文档与模板
 
-```bash
-git ls-files 'tasks/20*'
-```
-
-有输出说明这些文件已被 Git 跟踪，先审查再用 `git rm --cached -r` 取消跟踪；若敏感信息已进入提交历史，须单独重写历史后再公开。
-
-模板里所有方括号内容（如 `[成员名称]`、`[项目代号]`）都是使用者填写项。**不要把凭据、个人标识、私有路径或业务数据写进公开文件。**
-
-## 参与贡献
-
-欢迎 Issue 与 Pull Request。提交前请先读 [CONTRIBUTING.md](CONTRIBUTING.md)——尤其是脱敏要求与占位符约定。
+- **新手与协作规范**：[`SOP.template.md`](SOP.template.md) · [`Team.template.md`](Team.template.md) · [`PROJECTS.template.md`](PROJECTS.template.md) · [`GLOBAL_RULE.snippet.md`](GLOBAL_RULE.snippet.md) · [`FAQ.md`](FAQ.md)
+- **功能索引与变更日志**：[`references/feature-map.md`](references/feature-map.md) · [`CHANGELOG.md`](CHANGELOG.md)
+- **脱敏说明**：本仓库公开版本已彻底剥离个人路径、账号凭据、私域业务项目与真实消费数据；截图、GIF 与视频均基于独立隔离的本地演示服务录制。
 
 ## License
 
-[MIT](LICENSE) © 2026 HelloJiada
+[MIT](LICENSE)

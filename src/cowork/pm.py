@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import re
+import tempfile
+from pathlib import Path
+
 from . import budget, gate, quota
 from .config import ROOT, load_team, resolve_active_pm
 from .taxonomy import TASK_SPECS, TaskKind
@@ -9,7 +12,7 @@ from .taxonomy import TASK_SPECS, TaskKind
 
 def configure(parser):
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("start", "board", "reject"):
+    for name in ("start", "board", "reject", "export-thread"):
         sub = actions.add_parser(name)
         sub.add_argument("--task-id", required=name != "board")
         sub.add_argument("--json", action="store_true")
@@ -17,6 +20,8 @@ def configure(parser):
             sub.add_argument("--task-kind", choices=gate.get_kinds(), required=True)
             for field in ("goal", "scope", "deliverable", "verify", "stop", "author", "reviewer"):
                 sub.add_argument("--" + field, required=True)
+        if name == "export-thread":
+            sub.add_argument("--out", type=Path, help="原子写入 Markdown，默认输出到标准输出")
         if name == "reject":
             sub.add_argument("--attempt-id", required=True)
             sub.add_argument("--reason", required=True)
@@ -43,7 +48,6 @@ def start(args):
     brief.extend(f"## {key}\n{value}" for key, value in fields)
     brief.append("## 类型要求\n" + "、".join(contract.deliverables) + "。 " + contract.verification)
     (folder / "brief.md").write_text("\n\n".join(brief) + "\n", encoding="utf-8")
-    (folder / "thread.md").write_text(f"已建卡，待派单。沿用 task_id={args.task_id}。\n", encoding="utf-8")
     return dict(roles, task_id=args.task_id, brief=str(folder / "brief.md"), status="planned")
 
 
@@ -54,30 +58,97 @@ def board(snapshot, task_id=None):
         key = row.get("task_id")
         if key and (not task_id or task_id == key):
             groups.setdefault(key, []).append(row)
-    for path in (ROOT / "tasks").glob("*/thread.md"):
-        if (not task_id or path.parent.name == task_id) and not path.is_symlink() and not path.parent.is_symlink():
-            with path.open(encoding="utf-8", errors="replace") as f:
-                if f.read(12).startswith("已建卡，待派单"):
-                    groups.setdefault(path.parent.name, [])
+    for folder in (ROOT / "tasks").glob("*"):
+        if (task_id and folder.name != task_id) or folder.is_symlink() or not folder.is_dir():
+            continue
+        for name in ("brief.md", "thread.md"):
+            path = folder / name
+            if not path.is_symlink() and path.is_file():
+                groups.setdefault(folder.name, [])
+                break
     result = []
     for key, rows in groups.items():
         calls = [r for r in rows if not r.get("cached")]
-        last = calls[-1] if calls else (rows[-1] if rows else {})
+        work_calls = [r for r in calls if budget.infer_attempt_role(r) == "author"]
+        if not work_calls:
+            work_calls = calls
+        last = work_calls[-1] if work_calls else (rows[-1] if rows else {})
         state = last.get("outcome", "planned")
         decision = decisions.get(last.get("attempt_id"), {})
         if state == "ok":
             state = {"passed": "review_passed", "failed": "rework"}.get(decision.get("outcome"), "needs_review")
-        elif state in ("error", "timeout", "stopped") and len(calls) >= 2 and all(
-                r["outcome"] in ("error", "timeout", "stopped") for r in calls[-2:]):
+        elif state in ("error", "timeout", "stopped") and len(work_calls) >= 2 and all(
+                r["outcome"] in ("error", "timeout", "stopped") for r in work_calls[-2:]):
             state = "pm_intervention"
         result.append(dict(task_id=key, status=state, member=last.get("member"),
                            open_attempts=[r["attempt_id"] for r in calls if r["outcome"] == "running"],
                            attempt_id=last.get("attempt_id"), calls=len(calls), cache_hits=len(rows)-len(calls),
-                           failed_reviews=sum(decisions.get(r["attempt_id"], {}).get("outcome") == "failed" for r in calls),
+                           failed_reviews=sum(
+                               decisions.get(r["attempt_id"], {}).get("outcome") == "failed"
+                               for r in work_calls
+                           ),
                            reason=decision.get("reason"), estimated=any(r.get("estimated") for r in calls),
                            input_tokens=sum(r.get("input_tokens", 0) for r in calls),
                            output_tokens=sum(r.get("output_tokens", 0) for r in calls)))
     return result
+
+
+def _table(headers, rows):
+    def line(values):
+        cells = [str(v if v is not None else "—").replace("|", r"\|").replace("\n", "<br>")
+                 for v in values]
+        return "| " + " | ".join(cells) + " |"
+
+    return [line(headers), line(["---"] * len(headers)), *(line(row) for row in rows)]
+
+
+def export_thread(task_id, snapshot, out=None):
+    brief = ROOT / "tasks" / task_id / "brief.md"
+    if brief.parent.parent.is_symlink() or brief.parent.is_symlink() or not gate.evidence(brief):
+        raise ValueError("缺少有效的 brief.md 或任务路径为软链")
+    attempts = []
+    ids = set()
+    for row in snapshot["attempts"]:
+        if row.get("task_id") != task_id:
+            continue
+        ids.add(row["attempt_id"])
+        inputs = row.get("input_tokens") or 0
+        cached = row.get("cached_input_tokens") or 0
+        net = row.get("uncached_input_tokens")
+        complete = net is not None and inputs == net + cached
+        attempts.append((row.get("ts"), row["attempt_id"], row.get("member"),
+                         budget.infer_attempt_role(row), row.get("model"), row.get("outcome"),
+                         "估算" if row.get("estimated") else "实测", inputs, cached,
+                         net if complete else None, row.get("output_tokens"),
+                         f"{cached / inputs:.2%}" if inputs and complete else "—"))
+    reviews = [(r.get("ts"), r.get("source_attempt_id"), r.get("reviewer"), r.get("outcome"),
+                r.get("reason")) for r in snapshot["acceptances"]
+               if r.get("task_id") == task_id or
+               (not r.get("task_id") and r.get("source_attempt_id") in ids)]
+    content = "\n".join([
+        brief.read_text(encoding="utf-8").rstrip(), "", "## 派单记录（token）", "",
+        *_table(("时间", "尝试 ID", "成员", "角色", "模型", "状态", "用量", "输入",
+                 "缓存输入", "净输入", "输出", "缓存率"), attempts),
+        "", "## 验收与返修", "",
+        *_table(("时间", "尝试 ID", "验收人", "结果", "意见"), reviews), "",
+    ])
+    if out is None:
+        return {"ok": True, "task_id": task_id, "content": content}
+
+    path = Path(out)
+    if path.is_symlink() or any(parent.is_symlink() for parent in path.parents):
+        raise ValueError("输出路径不能是软链")
+    if path.exists() and (not path.is_file() or path.samefile(brief)):
+        raise ValueError("输出必须是常规文件且不得覆盖任务卡")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(content)
+        Path(tmp.name).replace(path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+    return {"ok": True, "task_id": task_id, "out": str(path)}
 
 
 def run(args):
@@ -86,9 +157,13 @@ def run(args):
     if args.action == "start":
         return start(args)
     snap = budget.ledger_snapshot()
+    if args.action == "export-thread":
+        return export_thread(args.task_id, snap, args.out)
     if args.action == "reject":
         row = next((r for r in snap["attempts"] if r["attempt_id"] == args.attempt_id
                     and r["task_id"] == args.task_id), None)
+        if row and budget.infer_attempt_role(row) == "reviewer":
+            raise ValueError("不能对复核尝试执行 pm reject，请传入作者尝试的 attempt_id")
         if not row or row["outcome"] != "ok" or row.get("cached") or not args.reason.strip():
             raise ValueError("需要同一任务的成功执行记录和明确的返修意见")
         pm = resolve_active_pm()

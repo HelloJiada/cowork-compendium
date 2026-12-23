@@ -21,7 +21,7 @@ from tests._helpers import patch_unpaused_team
 
 class QuotaSlimmingTests(unittest.TestCase):
     def setUp(self) -> None:
-        patch_unpaused_team(self, pm="deepseek")  # Codex is a worker in this scenario.
+        patch_unpaused_team(self, headless=True, pm="deepseek")  # Codex is a worker in this scenario.
 
     def test_spill_long_output_persists_full_text_and_returns_compact_summary(self) -> None:
         long_text = "LINE-" + ("A" * 3000) + "-END"
@@ -31,7 +31,7 @@ class QuotaSlimmingTests(unittest.TestCase):
                  patch.object(dispatch, "resolve_bin", return_value="/fake/codex"), \
                  patch.object(dispatch.subprocess, "run", return_value=Mock(returncode=0, stdout=long_text, stderr="")):
                 summary = dispatch.dispatch_cli(
-                    "codex_rw", "refactor", reviewer="deepseek", task_kind="code",
+                    "codex_rw", "refactor", reviewer="deepseek", task_kind="code", task_profile="development",
                     max_return_chars=600, log_dir=log_dir, terminal=False,
                 )
             self.assertLessEqual(len(summary), 600)
@@ -46,7 +46,7 @@ class QuotaSlimmingTests(unittest.TestCase):
                  patch.object(dispatch, "resolve_bin", return_value="/fake/codex"), \
                  patch.object(dispatch.subprocess, "run", return_value=Mock(returncode=0, stdout=long_text, stderr="")):
                 full = dispatch.dispatch_cli(
-                    "codex_rw", "refactor", reviewer="deepseek", task_kind="code",
+                    "codex_rw", "refactor", reviewer="deepseek", task_kind="code", task_profile="development",
                     max_return_chars=0, log_dir=log_dir2, terminal=False,
                 )
             self.assertEqual(full, long_text)
@@ -67,7 +67,7 @@ class QuotaSlimmingTests(unittest.TestCase):
                  patch.object(dispatch, "resolve_bin", return_value="/fake/ds"), \
                  patch.object(dispatch.subprocess, "run", return_value=Mock(returncode=0, stdout=final, stderr="")):
                 summary = dispatch.dispatch_deepseek(
-                    "review", author="codex", task_kind="code",
+                    "review", author="codex", task_kind="code", task_profile="development",
                     max_return_chars=700, log_dir=log_dir, terminal=False,
                 )
             self.assertLessEqual(len(summary), 700)
@@ -80,7 +80,7 @@ class QuotaSlimmingTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, COWORK_ACTIVE_PM="antigravity"))
         with tempfile.TemporaryDirectory() as tmp:
             ev = Path(tmp) / "auth.md"
-            ev.write_text("Owner authorized", encoding="utf-8")
+            ev.write_text("Maintainer authorized", encoding="utf-8")
             # Current-session PM authoring via check_role still succeeds
             role = gate.check_role("antigravity", "deepseek", fallback_reason="quota_tight", fallback_evidence=ev)
             self.assertTrue(role["ok"])
@@ -105,15 +105,42 @@ class QuotaSlimmingTests(unittest.TestCase):
         team = config.load_team()
         self.assertTrue(team["policies"]["block_pm_self_cli_dispatch"])
         self.assertEqual(team["dispatch_limits"]["max_return_chars"], 1500)
-        self.assertEqual(team["channel_routing"]["research"], ["xiaolongbao", "deepseek_ro"])
-        self.assertCountEqual(team["channel_routing"]["doc_review"], ["codex_ro", "deepseek_ro"])
+        self.assertEqual(
+            team["channel_routing"]["research"],
+            ["xiaolongbao", "xiaohanbao", "doubao_ro", "grok_ro", "codebuddy_ro", "deepseek_ro"],
+        )
+        self.assertEqual(
+            team["channel_routing"]["doc_review"],
+            ["xiaohanbao", "doubao_ro", "grok_ro", "deepseek_ro", "codex_ro"],
+        )
         self.assertEqual(team["channel_routing"]["deterministic"], ["local_script"])
+        team_low = copy.deepcopy(team)
+        for mid in ("deepseek", "codex"):
+            team_low["members"][mid]["quota_status"] = "low"
+            team_low["members"][mid]["quota_note"] = "测试低额度"
+        with patch.object(config, "load_team", return_value=team_low), \
+             patch.object(cli, "load_team", return_value=team_low), \
+             patch.object(quota, "load_team", return_value=team_low):
+            st = cli.status(main_cli="agy", main_session_id="quota-test")
+            self.assertIn("deepseek", st["low_quota_members"])
+            self.assertIn("codex", st["low_quota_members"])
+            self.assertTrue(st["pm_direct_author_enabled"])
+            self.assertFalse(cli.status(main_cli="codex", main_session_id="quota-test")["pm_direct_author_enabled"])
 
         with tempfile.TemporaryDirectory() as tmp:
             for idx, mutate in enumerate([
                 lambda d: d["policies"].__setitem__("block_pm_self_cli_dispatch", "yes"),
                 lambda d: d["dispatch_limits"].__setitem__("max_return_chars", -1),
                 lambda d: d["channel_routing"].__setitem__("unknown_kind", ["deepseek"]),
+                lambda d: d["members"]["deepseek"].__setitem__("quota_status", "empty"),
+                lambda d: (
+                    d["members"]["grok"].__setitem__("quota_status", "normal"),
+                    d["members"]["grok"].__setitem__("quota_note", "should fail"),
+                ),
+                lambda d: d["policies"]["pm_direct_author_by_main_cli"].__setitem__("codex", "antigravity"),
+                lambda d: d["policies"].__setitem__("fix_on_error", "yes"),
+                lambda d: d["policies"].__setitem__("skip_member_only_when", ["timeout"]),
+                lambda d: d["policies"].__setitem__("skip_member_only_when", ["low_quota"]),
             ]):
                 bad = copy.deepcopy(team)
                 mutate(bad)
@@ -199,7 +226,7 @@ class QuotaSlimmingTests(unittest.TestCase):
                     "codex_ro",
                     "仅核查 demo.py 第 1-2 行",
                     cwd=str(ws),
-                    task_kind="doc_review",
+                    task_kind="doc_review", task_profile="doc_review",
                     context_files=["demo.py:1-2"],
                     terminal=False,
                 )
@@ -214,7 +241,7 @@ class QuotaSlimmingTests(unittest.TestCase):
                     "codex_ro",
                     "bad",
                     cwd=str(ws),
-                    task_kind="doc_review",
+                    task_kind="doc_review", task_profile="doc_review",
                     context_files="demo.py",  # type: ignore[arg-type]
                 )
                 self.assertIn("[ERROR]", bad)
@@ -227,7 +254,7 @@ class QuotaSlimmingTests(unittest.TestCase):
                     "仅核查 demo.py 第 2-3 行",
                     cwd=str(ws),
                     author="codex",
-                    task_kind="doc_review",
+                    task_kind="doc_review", task_profile="doc_review",
                     context_files=["demo.py:2-3"],
                     terminal=False,
                 )
