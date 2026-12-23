@@ -3405,32 +3405,34 @@ private struct ActiveBreathingRingView<Ring: View>: View {
 
     private func rippleWave(progress raw: Double) -> some View {
         let u = raw - floor(raw)
-        let eased = 1.0 - pow(1.0 - u, 2.2)
+        let eased = 1.0 - pow(1.0 - u, 1.55)
         let scale = 1.0 + 0.46 * eased
-        let opacity = 0.96 * pow(1.0 - eased, 1.2)
-        let strokeW = max(0.65, 2.0 - 1.35 * eased)
+        let fadeIn = min(1.0, u / 0.14)
+        let smoothIn = fadeIn * fadeIn * (3.0 - 2.0 * fadeIn)
+        let opacity = 0.94 * smoothIn * pow(1.0 - eased, 1.35)
+        let strokeW = max(0.6, 1.9 - 1.3 * eased)
         return Circle()
             .stroke(color.opacity(opacity), lineWidth: strokeW)
             .frame(width: diameter, height: diameter)
             .scaleEffect(scale)
-            .shadow(color: color.opacity(opacity * 0.85), radius: 3.4)
+            .shadow(color: color.opacity(opacity * 0.80), radius: 3.2)
     }
 
     var body: some View {
         TimelineView(.animation) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let cycle = t / 2.2
-            let corePulse = 0.5 + 0.5 * sin(t * 2.8)
+            let cycle = t / 3.8
+            let corePulse = 0.5 + 0.5 * sin(t * 1.65)
             ZStack {
                 rippleWave(progress: cycle)
                 rippleWave(progress: cycle + 0.5)
                 ring
                     .frame(width: diameter, height: diameter)
                     .shadow(
-                        color: color.opacity(0.40 + 0.45 * corePulse),
-                        radius: 2.0 + 3.0 * corePulse
+                        color: color.opacity(0.36 + 0.42 * corePulse),
+                        radius: 2.0 + 2.8 * corePulse
                     )
-                    .opacity(0.84 + 0.16 * corePulse)
+                    .opacity(0.86 + 0.14 * corePulse)
             }
         }
     }

@@ -1556,7 +1556,7 @@ class PillSwiftSourceTests(unittest.TestCase):
             "lineWidth: PillMetrics.quotaRingWidth",
             "dash: [2.4, 2.4]",
             "ActiveBreathingRingView",
-            "0.5 + 0.5 * sin(t * 2.8)",
+            "0.5 + 0.5 * sin(t * 1.65)",
             "func formatCompactDuration(",
             "func runDurationAndAgeText(",
             'Image(systemName: "crown.fill")',
