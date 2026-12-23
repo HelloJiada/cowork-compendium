@@ -621,5 +621,84 @@ class CodexUsageAccumulationTests(unittest.TestCase):
         self.assertEqual(parsed["usage"], original)
 
 
+class ZombieRunPidLivenessTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.mon_dir = self.root / "monitor"
+        self.mon_dir.mkdir(parents=True)
+        self.env_patch = patch.dict(os.environ, {
+            "COWORK_MONITOR_DIR": str(self.mon_dir),
+            "COWORK_USAGE_FILE": str(self.root / "ledger.jsonl"),
+            "COWORK_SESSIONS_FILE": str(self.root / "sessions.json"),
+            "COWORK_TASK_SESSIONS_FILE": str(self.root / "task_sessions.json"),
+            "COWORK_QUOTA_FILE": str(self.root / "quota.json"),
+        })
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+
+    def test_record_run_pid_and_liveness_signature_detect_process_exit(self):
+        from cowork import dashboard
+
+        proc = subprocess.Popen(["/bin/sh", "-c", "sleep 30"])
+        try:
+            monitor.record_run_start("run-live", task_id="t-pid", member="doubao_ro", pid=os.getpid())
+            updated = monitor.record_run_pid("run-live", proc.pid)
+            self.assertIsNotNone(updated)
+            self.assertEqual(updated["pid"], proc.pid)
+            self.assertEqual(monitor.running_liveness_signature(), (("run-live", True),))
+            sig_alive = dashboard._signature()
+        finally:
+            proc.kill()
+            proc.wait(timeout=5)
+        self.assertEqual(monitor.running_liveness_signature(), (("run-live", False),))
+        self.assertNotEqual(sig_alive, dashboard._signature())
+        rows = monitor.list_runs()
+        self.assertFalse(rows[0]["pid_alive"])
+        self.assertEqual(monitor.list_runs(active_only=True), [])
+
+    def test_reconcile_dead_runs_and_cleanup_state(self):
+        dead = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+        dead.wait(timeout=5)
+        monitor.record_run_start("alive-1", task_id="t1", member="doubao_ro", pid=os.getpid())
+        monitor.record_run_start("dead-1", task_id="t2", member="doubao_ro", pid=dead.pid)
+        monitor.record_run_start("legacy-old", task_id="t3", member="doubao_ro", pid=None)
+        runs_file = self.mon_dir / "runs.json"
+        data = json.loads(runs_file.read_text(encoding="utf-8"))
+        for row in data["runs"]:
+            if row["attempt_id"] == "legacy-old":
+                row["started_ts"] -= 10000
+                row["updated_ts"] -= 10000
+        runs_file.write_text(json.dumps(data), encoding="utf-8")
+
+        self.assertEqual(monitor.reconcile_dead_runs(max_age_sec=3600, dry_run=True), 2)
+        self.assertEqual(len([r for r in monitor.list_runs() if r["status"] == "running"]), 3)
+        res = cli.cleanup_state(stale_hours=1.0, dry_run=False)
+        self.assertEqual(res["stale_runs"], 2)
+        by_id = {r["attempt_id"]: r for r in monitor.list_runs()}
+        self.assertEqual(by_id["alive-1"]["status"], "running")
+        self.assertEqual(by_id["dead-1"]["status"], "stopped")
+        self.assertEqual(by_id["dead-1"]["error"], "process_exited_without_end")
+        self.assertEqual(by_id["legacy-old"]["status"], "stopped")
+        self.assertEqual(by_id["legacy-old"]["error"], "stale_running_without_pid")
+
+    def test_run_command_invokes_on_process_start_with_real_child_pid(self):
+        seen: list[int] = []
+        res = dispatch._run_command(
+            ["/bin/sh", "-c", "echo ok"],
+            cwd=str(self.root),
+            env=dict(os.environ),
+            timeout_sec=10,
+            on_stdout_line=lambda _line: None,
+            on_process_start=seen.append,
+        )
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], int)
+        self.assertGreater(seen[0], 0)
+        self.assertNotEqual(seen[0], os.getpid())
+
+
 if __name__ == "__main__":
     unittest.main()

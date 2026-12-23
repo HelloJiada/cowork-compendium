@@ -1072,11 +1072,13 @@ def resume_task(task_id: str, *, member: str | None = None, dry_run: bool = Fals
 def cleanup_state(*, stale_hours: float = 2.0, dry_run: bool = True) -> dict[str, Any]:
     if (type(stale_hours) not in (float, int) or not 0 < stale_hours <= sys.float_info.max / 3600):
         raise ValueError("--stale-hours 必须是正数")
+    max_age_sec = stale_hours * 3600
     return {
         "ok": True,
         "dry_run": dry_run,
         "stale_hours": stale_hours,
-        "stale_attempts": budget.reconcile_stale_attempts(max_age_sec=stale_hours * 3600, dry_run=dry_run),
+        "stale_attempts": budget.reconcile_stale_attempts(max_age_sec=max_age_sec, dry_run=dry_run),
+        "stale_runs": monitor.reconcile_dead_runs(max_age_sec=max_age_sec, dry_run=dry_run),
         "terminals_released": terminal_io.reap_stale_locks(dry_run=dry_run),
         "lock_files_removed": sessions.cleanup_stale_lock_files(dry_run=dry_run),
     }
@@ -1568,7 +1570,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.json:
                 prefix = "[dry-run] " if args.dry_run else ""
                 print(prefix + " ".join(f"{key}={result[key]}" for key in (
-                    "stale_attempts", "terminals_released", "lock_files_removed",
+                    "stale_attempts", "stale_runs", "terminals_released", "lock_files_removed",
                 )))
                 return 0
         elif args.command == "monitor":

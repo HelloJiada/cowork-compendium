@@ -656,6 +656,27 @@ def record_run_start(
         return dict(record)
 
 
+def record_run_pid(attempt_id: str, pid: int | None) -> dict[str, Any] | None:
+    """Attach the live child worker PID to an active monitor run entry."""
+    if not isinstance(attempt_id, str) or not attempt_id.strip():
+        raise ValueError("attempt_id 必须是非空字符串")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    with _lock() as directory:
+        rows = _load_runs(directory)
+        existing = _find_run(rows, attempt_id)
+        if existing is None or existing.get("status") != "running":
+            return None
+        if existing.get("pid") == pid:
+            return dict(existing)
+        now = _now()
+        existing["pid"] = pid
+        existing["updated_at"] = _iso(now)
+        existing["updated_ts"] = now
+        _write_runs(directory, rows)
+        return dict(existing)
+
+
 def record_run_progress(
     attempt_id: str,
     *,
@@ -870,6 +891,99 @@ def list_runs(*, active_only: bool = False, limit: int = 20) -> list[dict[str, A
         enriched.append(item)
     enriched.sort(key=lambda row: row.get("updated_ts") or 0, reverse=True)
     return enriched[:limit]
+
+
+def running_liveness_signature() -> tuple[tuple[str, bool | None], ...]:
+    """Read-only liveness fingerprint for currently-running monitor entries."""
+    directory = _monitor_dir()
+    if not directory.is_dir():
+        return ()
+    try:
+        rows = _load_runs(directory)
+    except (OSError, ValueError):
+        return ()
+    sig: list[tuple[str, bool | None]] = []
+    for row in rows:
+        if row.get("status") != "running":
+            continue
+        aid = row.get("attempt_id")
+        if not isinstance(aid, str) or not aid:
+            continue
+        pid = row.get("pid")
+        alive = _pid_alive(pid) if isinstance(pid, int) and not isinstance(pid, bool) else None
+        sig.append((aid, alive))
+    sig.sort(key=lambda item: item[0])
+    return tuple(sig)
+
+
+def reconcile_dead_runs(
+    *,
+    max_age_sec: float = 7200,
+    dry_run: bool = False,
+) -> int:
+    """Mark orphaned running entries in runs.json as stopped/aborted.
+
+    Rows with a recorded PID whose process is already dead are reconciled
+    immediately; legacy rows without a PID are reconciled only once older
+    than ``max_age_sec``.
+    """
+    if (
+        isinstance(max_age_sec, bool)
+        or not isinstance(max_age_sec, (int, float))
+        or max_age_sec < 0
+    ):
+        raise ValueError("max_age_sec 必须是非负数")
+    directory = _monitor_dir()
+    if not directory.is_dir():
+        return 0
+    reconciled = 0
+    now = _now()
+    with _lock() as locked_dir:
+        rows = _load_runs(locked_dir)
+        changed = False
+        for row in rows:
+            if row.get("status") != "running":
+                continue
+            pid = row.get("pid")
+            has_pid = isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+            if has_pid:
+                if _pid_alive(pid):
+                    continue
+                reason = "process_exited_without_end"
+            else:
+                ts = row.get("updated_ts") or row.get("started_ts")
+                if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+                    continue
+                if now - float(ts) <= max_age_sec:
+                    continue
+                reason = "stale_running_without_pid"
+            reconciled += 1
+            if dry_run:
+                continue
+            row["status"] = "stopped"
+            row["outcome"] = "aborted"
+            row["error"] = reason
+            row["ended_at"] = _iso(now)
+            row["updated_at"] = _iso(now)
+            row["updated_ts"] = now
+            changed = True
+            _append_event(locked_dir, {
+                "ts": _iso(now),
+                "event": "end",
+                "attempt_id": row.get("attempt_id"),
+                "member": row.get("member"),
+                "status": "stopped",
+                "outcome": "aborted",
+                "error": reason,
+            })
+            _append_live(
+                locked_dir,
+                f"END {row.get('member') or row.get('attempt_id')} "
+                f"attempt={row.get('attempt_id')} outcome=aborted error={reason}",
+            )
+        if changed:
+            _write_runs(locked_dir, rows)
+    return reconciled
 
 
 def _usage_numbers(usage: Any) -> tuple[int, int, int] | None:

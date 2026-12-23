@@ -629,6 +629,7 @@ def _signature() -> tuple:
     ))
     result.append(cooldown_snapshot)
     result.append(low_snapshot)
+    result.append(monitor.running_liveness_signature())
     result.append(provider_quota.cache_signature())
     result.append(_antigravity_transcript_signature())
     result.append(datetime.now().astimezone().strftime("%Y-%m-%dT%H"))

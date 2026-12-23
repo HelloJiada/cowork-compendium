@@ -284,6 +284,7 @@ def _run_command(
     terminal_label: str = "worker",
     input_text: str | None = None,
     on_stdout_line: Callable[[str], None] | None = None,
+    on_process_start: Callable[[int], None] | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a CLI command in its own process group and clean up the whole tree on timeout."""
     del terminal, terminal_label
@@ -296,6 +297,7 @@ def _run_command(
                 timeout_sec=timeout_sec,
                 input_text=input_text,
                 on_stdout_line=on_stdout_line,
+                on_process_start=on_process_start,
             )
         kwargs: dict[str, Any] = {
             "cwd": cwd,
@@ -339,6 +341,7 @@ def _run_command(
             timeout_sec=timeout_sec,
             input_text=input_text,
             on_stdout_line=None,
+            on_process_start=on_process_start,
         )
     proc = subprocess.Popen(
         command,
@@ -350,6 +353,11 @@ def _run_command(
         text=True,
         start_new_session=True,
     )
+    if on_process_start is not None and isinstance(proc.pid, int) and proc.pid > 0:
+        try:
+            on_process_start(proc.pid)
+        except Exception as exc:
+            logger.warning("on_process_start callback failed: %s", exc)
     try:
         stdout, stderr = proc.communicate(timeout=timeout_sec)
     except subprocess.TimeoutExpired as exc:
@@ -387,6 +395,7 @@ def _run_streaming_command(
     timeout_sec: int | float | None,
     input_text: str | None,
     on_stdout_line: Callable[[str], None] | None,
+    on_process_start: Callable[[int], None] | None = None,
 ) -> subprocess.CompletedProcess:
     """Run with real-time line callbacks while draining both pipes and killing the group on timeout."""
     proc = subprocess.Popen(
@@ -399,6 +408,11 @@ def _run_streaming_command(
         text=True,
         start_new_session=True,
     )
+    if on_process_start is not None and isinstance(proc.pid, int) and proc.pid > 0:
+        try:
+            on_process_start(proc.pid)
+        except Exception as exc:
+            logger.warning("on_process_start callback failed: %s", exc)
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
 
@@ -1161,10 +1175,13 @@ def _dispatch_bound_cli(
         effort=meta.get("effective_effort"),
         mode=sessions.worker_mode(member, spec),
         cwd=cwd,
+        pid=os.getpid(),
     )
     handler = _stream_monitor_handler(
         monitor_attempt, protocol, discovered,
     )
+    def _record_bound_pid(child_pid: int) -> None:
+        _monitor_call(monitor.record_run_pid, monitor_attempt, child_pid)
     try:
         result, dispatch_usage = _dispatch_bound_cli_impl(
             member=member,
@@ -1195,6 +1212,7 @@ def _dispatch_bound_cli(
             task_profile=task_profile,
             reviewer=reviewer,
             on_stdout_line=handler,
+            on_process_start=_record_bound_pid,
         )
     except BaseException as exc:
         _monitor_call(
@@ -1260,6 +1278,7 @@ def _dispatch_bound_cli_impl(
     task_profile: str | None = None,
     reviewer: str | None = None,
     on_stdout_line: Callable[[str], None] | None = None,
+    on_process_start: Callable[[int], None] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     normalized_task_id = sessions.normalize_task_id(task_id)
     if not isinstance(fresh_session, bool):
@@ -1406,6 +1425,7 @@ def _dispatch_bound_cli_impl(
                             terminal=terminal,
                             terminal_label=member,
                             on_stdout_line=on_stdout_line,
+                            on_process_start=on_process_start,
                         )
                     except subprocess.TimeoutExpired as exc:
                         reason = f"执行超时（>{timeout_sec}s）"
@@ -1812,11 +1832,14 @@ def _dispatch_deepseek_headless(
                 effort=meta.get("effective_effort"),
                 mode=mode,
                 cwd=cwd,
+                pid=os.getpid(),
                 session_id=resume_id,
             )
             stream_handler = _stream_monitor_handler(
                 attempt_id, "deepseek", discovered, on_stdout_line=on_stdout_line,
             )
+            def _record_deepseek_pid(child_pid: int) -> None:
+                _monitor_call(monitor.record_run_pid, attempt_id, child_pid)
             stdout = ""
             final_text = ""
             unknown_session = False
@@ -1828,6 +1851,7 @@ def _dispatch_deepseek_headless(
                     timeout_sec=timeout_sec,
                     input_text=instruction,
                     on_stdout_line=stream_handler,
+                    on_process_start=_record_deepseek_pid,
                 )
                 stdout = result.stdout
                 _, final_text = _extract_deepseek_final_text(stdout, result.returncode)
@@ -2293,10 +2317,13 @@ def dispatch_cli(
         effort=meta.get("effective_effort"),
         mode=sessions.worker_mode(member, spec),
         cwd=cwd,
+        pid=os.getpid(),
     )
     stream_handler = _stream_monitor_handler(
         attempt_id, one_shot_protocol, discovered,
     )
+    def _record_oneshot_pid(child_pid: int) -> None:
+        _monitor_call(monitor.record_run_pid, attempt_id, child_pid)
 
     def finish_monitor(outcome: str, *, error: str | None = None) -> None:
         _monitor_call(
@@ -2317,6 +2344,7 @@ def dispatch_cli(
             terminal=terminal,
             terminal_label=member,
             on_stdout_line=stream_handler,
+            on_process_start=_record_oneshot_pid,
         )
     except subprocess.TimeoutExpired as exc:
         _budget_finish(

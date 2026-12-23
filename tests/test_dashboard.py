@@ -387,7 +387,7 @@ class DashboardTests(unittest.TestCase):
         with patch.object(dashboard.budget, "today", return_value="2026-12-23"), patch.object(
             dashboard.quota, "list_cooldowns", side_effect=ValueError("bad quota file")
         ):
-            self.assertEqual(len(dashboard._signature()), 11)
+            self.assertEqual(len(dashboard._signature()), 12)
 
     def test_signature_changes_across_local_hour_boundary(self):
         class FakeDateTime(datetime):
