@@ -3403,24 +3403,34 @@ private struct ActiveBreathingRingView<Ring: View>: View {
     let diameter: CGFloat
     let ring: Ring
 
+    private func rippleWave(progress raw: Double) -> some View {
+        let u = raw - floor(raw)
+        let eased = 1.0 - pow(1.0 - u, 2.2)
+        let scale = 1.0 + 0.46 * eased
+        let opacity = 0.96 * pow(1.0 - eased, 1.2)
+        let strokeW = max(0.65, 2.0 - 1.35 * eased)
+        return Circle()
+            .stroke(color.opacity(opacity), lineWidth: strokeW)
+            .frame(width: diameter, height: diameter)
+            .scaleEffect(scale)
+            .shadow(color: color.opacity(opacity * 0.85), radius: 3.4)
+    }
+
     var body: some View {
         TimelineView(.animation) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let phase = 0.5 + 0.5 * sin(t * 2.8)
+            let cycle = t / 2.2
+            let corePulse = 0.5 + 0.5 * sin(t * 2.8)
             ZStack {
-                Circle()
-                    .strokeBorder(
-                        color.opacity(0.28 + 0.52 * phase),
-                        lineWidth: PillMetrics.quotaRingWidth + 0.75
-                    )
-                    .frame(width: diameter + 1.5, height: diameter + 1.5)
-                    .shadow(
-                        color: color.opacity(0.35 + 0.55 * phase),
-                        radius: 2.0 + 3.5 * phase
-                    )
+                rippleWave(progress: cycle)
+                rippleWave(progress: cycle + 0.5)
                 ring
                     .frame(width: diameter, height: diameter)
-                    .opacity(0.60 + 0.40 * phase)
+                    .shadow(
+                        color: color.opacity(0.40 + 0.45 * corePulse),
+                        radius: 2.0 + 3.0 * corePulse
+                    )
+                    .opacity(0.84 + 0.16 * corePulse)
             }
         }
     }
