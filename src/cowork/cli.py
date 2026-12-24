@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -134,6 +135,10 @@ def status(main_cli: str | None = None, main_session_id: str | None = None) -> d
         for ident, cfg in team["members"].items()
         if cfg.get("paused") is True
     }
+    hidden_members = [
+        ident for ident, cfg in team["members"].items()
+        if cfg.get("hidden") is True
+    ]
     quota_snap = quota.list_cooldowns(prune=False)
     active_cooldowns = quota_snap.get("active") if isinstance(quota_snap.get("active"), dict) else {}
     dynamic_low = quota_snap.get("low_quota") if isinstance(quota_snap.get("low_quota"), dict) else {}
@@ -164,6 +169,8 @@ def status(main_cli: str | None = None, main_session_id: str | None = None) -> d
         "fix_on_error": bool(team.get("policies", {}).get("fix_on_error", True)),
         "skip_member_only_when": list(team.get("policies", {}).get("skip_member_only_when") or ["paused", "cooldown"]),
         "paused_members": paused_members,
+        "hidden_members": hidden_members,
+        "visible_member_count": len(team["members"]) - len(hidden_members),
         "low_quota_members": low_quota_members,
         "avoid_window_members": avoid_window_members,
         "members": members_availability,
@@ -324,23 +331,532 @@ def _http_mcp_e2e(mcp_http: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+_AUTO_HIDDEN_PREFIX = "未检测到本机 CLI"
+_NOT_IN_TEAM_REASON = "未加入团队（已从视图隐藏）"
+_PM_FALLBACK_ORDER = (
+    "antigravity", "claude", "codex", "xiaolongbao", "deepseek",
+    "doubao", "codebuddy", "xiaohanbao", "grok",
+)
+_CLI_RECOMMEND_NOTES: dict[str, str] = {
+    "antigravity": "全局调度、规划与全栈实现",
+    "claude": "复杂架构设计与深度代码审查",
+    "codex": "代码实现、调试与跨家族只读复核",
+    "deepseek": "高性价比推理、代码实现与只读复核",
+    "xiaolongbao": "长文档写作、调研与开发",
+    "xiaohanbao": "跨家族只读复核与方案规划",
+    "doubao": "跨家族只读复核与轻量代码实现",
+    "codebuddy": "轻量开发与多家族复核",
+    "grok": "跨家族复核与快查分析",
+}
+
+
+def _member_cli_installed(ident: str, entry: dict[str, Any], probe: dict[str, Any]) -> tuple[bool, str | None]:
+    """Check whether a member's backing CLI binary is installed on this host."""
+    cli_cfg = entry.get("cli")
+    binaries = probe.get("binaries") if isinstance(probe.get("binaries"), dict) else {}
+    if isinstance(cli_cfg, dict):
+        exe = cli_cfg.get("executable")
+        fallback = cli_cfg.get("fallback_executable")
+        if ident == "deepseek" or exe in ("deepseek", "ds"):
+            ds_info = probe.get("deepseek") if isinstance(probe.get("deepseek"), dict) else {}
+            chosen = ds_info.get("executable")
+            if isinstance(chosen, str) and chosen:
+                path = binaries.get(chosen) if chosen in binaries else chosen
+            else:
+                path = binaries.get("ds") or binaries.get("deepseek")
+            return bool(path), path
+        path = binaries.get(exe) if isinstance(exe, str) else None
+        if not path and isinstance(fallback, str):
+            path = binaries.get(fallback)
+        return bool(path), path
+    # Non-CLI web media channels (google_flow / chatgpt_web) rely on ego-browser
+    path = binaries.get("ego-browser")
+    return bool(path), path
+
+
+def scan_local_clis(team: dict[str, Any] | None = None, team_path: Path | None = None) -> dict[str, Any]:
+    """Read-only scan separating installed local CLIs from recommended CLIs to install."""
+    data = load_team(team_path) if team is None else team
+    probe = dispatch.probe_team(data)
+    binaries = probe.get("binaries") if isinstance(probe.get("binaries"), dict) else {}
+    installed_clis: list[dict[str, Any]] = []
+    recommended_clis: list[dict[str, Any]] = []
+    web_channels: list[dict[str, Any]] = []
+    installed_families: set[str] = set()
+
+    for ident, entry in data["members"].items():
+        is_cli = isinstance(entry.get("cli"), dict)
+        installed, bin_path = _member_cli_installed(ident, entry, probe)
+        if not is_cli:
+            web_channels.append({
+                "id": ident,
+                "name": entry.get("name") or ident,
+                "family": entry.get("family"),
+                "executable": "ego-browser",
+                "installed": installed,
+                "path": bin_path,
+                "in_team": entry.get("hidden") is not True,
+            })
+            continue
+        item = {
+            "id": ident,
+            "name": entry.get("name") or ident,
+            "family": entry.get("family"),
+            "executable": entry["cli"]["executable"],
+            "installed": installed,
+            "path": bin_path,
+            "in_team": entry.get("hidden") is not True,
+            "paused": entry.get("paused") is True,
+            "note": _CLI_RECOMMEND_NOTES.get(ident, "通用任务执行与复核"),
+        }
+        if installed:
+            installed_clis.append(item)
+            if isinstance(item["family"], str):
+                installed_families.add(item["family"])
+        else:
+            recommended_clis.append(item)
+
+    recommended_clis.sort(
+        key=lambda item: (0 if item.get("family") not in installed_families else 1, item["id"])
+    )
+    for item in recommended_clis:
+        item["cross_family_complement"] = item.get("family") not in installed_families
+
+    return {
+        "pm": data.get("pm"),
+        "installed_clis": installed_clis,
+        "recommended_clis": recommended_clis,
+        "web_channels": web_channels,
+        "extras": {
+            "swiftc": dispatch.resolve_bin("swiftc"),
+            "ego-browser": binaries.get("ego-browser"),
+            "adb": binaries.get("adb"),
+        },
+        "probe": probe,
+    }
+
+
+def _parse_member_tokens(raw_tokens: list[str] | None, team: dict[str, Any]) -> list[str]:
+    resolved: list[str] = []
+    for token in raw_tokens or []:
+        for part in str(token).split(","):
+            clean = part.strip()
+            if not clean:
+                continue
+            mid = resolve_member_id(clean, team)
+            if mid not in resolved:
+                resolved.append(mid)
+    return resolved
+
+
+def _assert_no_symlink_path(path: Path) -> None:
+    """Reject symlink target or symlinked parent components."""
+    if path.is_symlink():
+        raise ValueError(f"拒绝写入软链接配置文件: {path}")
+    try:
+        rel = path.relative_to(ROOT)
+    except ValueError:
+        if path.parent.is_symlink():
+            raise ValueError(f"拒绝写入软链接父目录: {path.parent}")
+        return
+    cur = ROOT
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"拒绝写入包含软链接的路径: {cur}")
+
+
+def _fsync_dir(directory: Path) -> None:
+    try:
+        dir_fd = os.open(str(directory), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def init_workspace(
+    *,
+    pm: str | None = None,
+    dry_run: bool = False,
+    members: list[str] | None = None,
+    add: list[str] | None = None,
+    remove: list[str] | None = None,
+    team_path: Path | None = None,
+) -> dict[str, Any]:
+    """Scan local CLIs and update config/team.json so only chosen team CLIs are visible."""
+    target_path = Path(team_path) if team_path is not None else Path(TEAM_FILE)
+    _assert_no_symlink_path(target_path)
+    team = load_team(target_path)
+    scan = scan_local_clis(team)
+    probe = scan["probe"]
+
+    explicit_members = _parse_member_tokens(members, team) if members is not None else None
+    add_set = set(_parse_member_tokens(add, team))
+    remove_set = set(_parse_member_tokens(remove, team))
+    overlap = add_set & remove_set
+    if overlap:
+        raise ValueError(f"不能同时 --add 与 --remove 同一成员: {sorted(overlap)}")
+
+    updated = json.loads(json.dumps(team, ensure_ascii=False))
+    enabled: list[dict[str, Any]] = []
+    hidden_out: list[dict[str, Any]] = []
+    manually_paused: list[dict[str, Any]] = []
+    detected_cli_ids = [item["id"] for item in scan["installed_clis"]]
+
+    explicit_set = set(explicit_members) if explicit_members is not None else None
+    if explicit_set is not None and (explicit_set & remove_set):
+        raise ValueError(f"不能同时 --members 与 --remove 同一成员: {sorted(explicit_set & remove_set)}")
+    if pm is not None:
+        canonical_pm = resolve_member_id(pm, updated)
+        if canonical_pm in remove_set:
+            raise ValueError(f"不能同时 --pm 与 --remove 同一成员: {canonical_pm}")
+        pm_entry = updated["members"].get(canonical_pm, {})
+        if not isinstance(pm_entry.get("cli"), dict):
+            raise ValueError(f"--pm 必须指定 CLI 成员，不能是 {canonical_pm}")
+        if explicit_set is not None:
+            explicit_set.add(canonical_pm)
+    else:
+        canonical_pm = None
+
+    for ident, entry in updated["members"].items():
+        is_cli = isinstance(entry.get("cli"), dict)
+        exe_label = entry["cli"]["executable"] if is_cli else "ego-browser"
+        installed, bin_path = _member_cli_installed(ident, entry, probe)
+
+        reason_str = str(entry.get("paused_reason") or "")
+        was_auto_hidden = (
+            reason_str.startswith(_AUTO_HIDDEN_PREFIX)
+            or reason_str == _NOT_IN_TEAM_REASON
+        )
+        was_manually_paused = entry.get("paused") is True and not was_auto_hidden
+
+        if ident in add_set or (canonical_pm is not None and ident == canonical_pm):
+            entry.pop("paused", None)
+            entry.pop("paused_reason", None)
+            entry.pop("hidden", None)
+        elif ident in remove_set:
+            entry["paused"] = True
+            entry["hidden"] = True
+            if not was_manually_paused:
+                entry["paused_reason"] = _NOT_IN_TEAM_REASON
+        elif explicit_set is not None:
+            if ident in explicit_set:
+                entry.pop("paused", None)
+                entry.pop("paused_reason", None)
+                entry.pop("hidden", None)
+            elif is_cli:
+                entry["paused"] = True
+                entry["hidden"] = True
+                if not was_manually_paused:
+                    entry["paused_reason"] = (
+                        _NOT_IN_TEAM_REASON if installed else f"{_AUTO_HIDDEN_PREFIX} ({exe_label})"
+                    )
+            elif not installed:
+                entry["paused"] = True
+                entry["hidden"] = True
+                if not was_manually_paused:
+                    entry["paused_reason"] = f"{_AUTO_HIDDEN_PREFIX} ({exe_label})"
+        else:
+            if not installed:
+                entry["paused"] = True
+                entry["hidden"] = True
+                if not was_manually_paused:
+                    entry["paused_reason"] = f"{_AUTO_HIDDEN_PREFIX} ({exe_label})"
+            elif was_auto_hidden:
+                entry.pop("paused", None)
+                entry.pop("paused_reason", None)
+                entry.pop("hidden", None)
+
+        summary_item = {
+            "id": ident,
+            "name": entry.get("name") or ident,
+            "family": entry.get("family"),
+            "executable": exe_label,
+            "path": bin_path,
+            "installed": installed,
+            "is_cli": is_cli,
+        }
+        if entry.get("hidden") is True:
+            hidden_out.append(summary_item)
+        elif entry.get("paused") is True:
+            manually_paused.append({**summary_item, "reason": entry.get("paused_reason")})
+        else:
+            enabled.append(summary_item)
+
+    enabled_cli_ids = [item["id"] for item in enabled if item["is_cli"]]
+    if not enabled_cli_ids:
+        if remove_set:
+            raise ValueError("至少需要保留 1 个已启用的 CLI 成员作为团队 PM，不能移除最后一个可用成员。")
+        return {
+            "ok": True,
+            "dry_run": dry_run,
+            "changed": False,
+            "config": str(target_path),
+            "pm": team.get("pm"),
+            "detected_cli_count": len(detected_cli_ids),
+            "installed_clis": scan["installed_clis"],
+            "recommended_clis": scan["recommended_clis"],
+            "enabled": enabled,
+            "manually_paused": manually_paused,
+            "hidden": hidden_out,
+            "extras": scan["extras"],
+            "warning": "未检测到任何已安装的成员 CLI，已保持现有配置不变。请先安装至少一个 CLI 后重新运行 `python3 -B manage.py init`。",
+        }
+
+    chosen_pm = updated.get("pm")
+    if canonical_pm is not None:
+        updated["pm"] = canonical_pm
+        chosen_pm = canonical_pm
+    else:
+        cur_entry = updated["members"].get(str(chosen_pm), {})
+        if cur_entry.get("hidden") is True or cur_entry.get("paused") is True:
+            for candidate in _PM_FALLBACK_ORDER:
+                if candidate in enabled_cli_ids:
+                    updated["pm"] = candidate
+                    chosen_pm = candidate
+                    break
+            else:
+                updated["pm"] = enabled_cli_ids[0]
+                chosen_pm = enabled_cli_ids[0]
+
+    changed = updated != team
+    if changed and not dry_run:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        _assert_no_symlink_path(target_path)
+        fd, tmp_name = tempfile.mkstemp(prefix=".team.", suffix=".json", dir=str(target_path.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(updated, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            load_team(tmp_path)
+            _assert_no_symlink_path(target_path)
+            os.replace(tmp_path, target_path)
+            _fsync_dir(target_path.parent)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    active_families = sorted({
+        str(m["family"]) for m in enabled if m["is_cli"] and m.get("family")
+    })
+    warning = None
+    if len(active_families) == 1:
+        warning = f"当前团队仅有 1 个模型家族（{active_families[0]}），建议再安装并加入至少 1 个跨家族 CLI 以启用独立只读复核。"
+
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "changed": changed,
+        "config": str(target_path),
+        "pm": chosen_pm,
+        "detected_cli_count": len(detected_cli_ids),
+        "installed_clis": scan["installed_clis"],
+        "recommended_clis": scan["recommended_clis"],
+        "enabled": enabled,
+        "manually_paused": manually_paused,
+        "hidden": hidden_out,
+        "extras": scan["extras"],
+        "warning": warning,
+    }
+
+
+def _render_scan_lists(scan: dict[str, Any]) -> str:
+    installed = scan["installed_clis"]
+    recommended = scan["recommended_clis"]
+    lines = ["=== 本机 CLI 扫描结果 ==="]
+    lines.append(f"\n【1. 本机已有 CLI 清单（共 {len(installed)} 个）】")
+    if installed:
+        for idx, item in enumerate(installed, start=1):
+            lines.append(
+                f"  [{idx}] {item['name']} ({item['id']} / {item['executable']}) "
+                f"· 家族: {item['family']} · {item['note']}"
+            )
+    else:
+        lines.append("  （暂未检测到已安装的成员 CLI）")
+
+    lines.append(f"\n【2. 推荐加入的 CLI 清单（本机未安装，共 {len(recommended)} 个）】")
+    if recommended:
+        for item in recommended:
+            tag = " [推荐跨家族互补]" if item.get("cross_family_complement") else ""
+            lines.append(
+                f"  - {item['name']} ({item['id']} / {item['executable']}) "
+                f"· 家族: {item['family']}{tag} · {item['note']}"
+            )
+    else:
+        lines.append("  （受支持的全部 CLI 均已安装）")
+
+    swiftc_ok = "可用" if scan["extras"].get("swiftc") else "未检测到 swiftc（可使用 Web 控制台）"
+    lines.append(f"\n环境附检：macOS 胶囊 HUD (swiftc): {swiftc_ok}")
+    return "\n".join(lines)
+
+
+def _parse_selection_input(
+    raw: str,
+    options: list[dict[str, Any]],
+    *,
+    team: dict[str, Any] | None = None,
+) -> list[str]:
+    text = raw.strip()
+    if not text or text.lower() in ("all", "*"):
+        return [item["id"] for item in options]
+    by_id = {item["id"].lower(): item["id"] for item in options}
+    by_exe = {str(item["executable"]).lower(): item["id"] for item in options}
+    by_name = {str(item.get("name") or "").lower(): item["id"] for item in options if item.get("name")}
+    chosen: list[str] = []
+    for part in re.split(r"[\s,，]+", text):
+        if not part:
+            continue
+        if part.isdigit():
+            idx = int(part)
+            if not 1 <= idx <= len(options):
+                raise ValueError(f"无效编号: {part}（有效范围 1-{len(options)}）")
+            mid = options[idx - 1]["id"]
+        else:
+            key = part.lower()
+            mid = by_id.get(key) or by_exe.get(key) or by_name.get(key)
+            if mid is None and team is not None:
+                try:
+                    resolved = resolve_member_id(part, team)
+                except ValueError:
+                    resolved = None
+                if resolved in by_id.values():
+                    mid = resolved
+            if mid is None:
+                raise ValueError(f"未在已安装清单中找到成员: {part}")
+        if mid not in chosen:
+            chosen.append(mid)
+    if not chosen:
+        raise ValueError("至少需要选择 1 个 CLI 加入团队")
+    return chosen
+
+
+def run_init_interactive(
+    *,
+    pm: str | None = None,
+    dry_run: bool = False,
+    team_path: Path | None = None,
+    input_fn=input,
+    print_fn=print,
+) -> dict[str, Any]:
+    """Interactive onboarding: scan -> show installed & recommended lists -> ask team & PM."""
+    target_path = Path(team_path) if team_path is not None else Path(TEAM_FILE)
+    team = load_team(target_path)
+    scan = scan_local_clis(team)
+    print_fn(_render_scan_lists(scan))
+
+    installed = scan["installed_clis"]
+    if not installed:
+        return init_workspace(pm=pm, dry_run=dry_run, team_path=target_path)
+
+    print_fn("")
+    raw_members = input_fn(
+        "请选择要加入团队的 CLI（输入编号如 1,2，或直接回车全选本机已有 CLI）: "
+    )
+    selected_ids = _parse_selection_input(raw_members, installed, team=team)
+    selected_items = [item for item in installed if item["id"] in selected_ids]
+
+    chosen_pm = pm
+    if chosen_pm is None:
+        if len(selected_items) == 1:
+            chosen_pm = selected_items[0]["id"]
+            print_fn(f"已自动指派唯一团队成员 {selected_items[0]['name']} ({chosen_pm}) 担任 PM。")
+        else:
+            print_fn("\n已选入团队的成员：")
+            for idx, item in enumerate(selected_items, start=1):
+                lines_mark = " (默认)" if idx == 1 else ""
+                print_fn(f"  [{idx}] {item['name']} ({item['id']} · 家族: {item['family']}){lines_mark}")
+            raw_pm = input_fn(
+                f"请指派哪位成员担任默认 PM（输入编号 1-{len(selected_items)}，直接回车默认 [1] {selected_items[0]['name']}）: "
+            ).strip()
+            if not raw_pm:
+                chosen_pm = selected_items[0]["id"]
+            else:
+                picked = _parse_selection_input(raw_pm, selected_items, team=team)
+                chosen_pm = picked[0]
+
+    return init_workspace(
+        pm=chosen_pm,
+        dry_run=dry_run,
+        members=selected_ids,
+        team_path=target_path,
+    )
+
+
+def _render_init_summary(result: dict[str, Any], *, include_scan: bool = True) -> str:
+    prefix = "[dry-run] " if result.get("dry_run") else ""
+    enabled_cli = [m for m in result["enabled"] if m["is_cli"]]
+    hidden_cli = [m for m in result["hidden"] if m["is_cli"]]
+    lines = [_render_scan_lists(result), ""] if include_scan else [""]
+    lines.append(f"{prefix}团队配置结果：")
+    if enabled_cli:
+        names = ", ".join(f"{m['name']} ({m['executable']})" for m in enabled_cli)
+        lines.append(f"  ✓ 已加入团队（胶囊/控制台显示）({len(enabled_cli)}): {names}")
+    if result.get("manually_paused"):
+        names = ", ".join(f"{m['name']} ({m['executable']})" for m in result["manually_paused"])
+        lines.append(f"  ⏸ 团队内手动暂停 ({len(result['manually_paused'])}): {names}")
+    if hidden_cli:
+        names = ", ".join(f"{m['name']} ({m['executable']})" for m in hidden_cli)
+        lines.append(f"  - 未加入/未安装已隐藏 ({len(hidden_cli)}): {names}")
+    lines.append(f"  当前指派 PM: {result['pm']}")
+    if result.get("warning"):
+        lines.append(f"  ! {result['warning']}")
+    if result.get("dry_run"):
+        lines.append("  （预览模式未写入文件；运行 `python3 -B manage.py init` 交互选择，或传 `--members ... --pm ...` 直接应用）")
+    elif result.get("changed"):
+        lines.append("  已写入 config/team.json。运行 `python3 -B manage.py ui` 或 `python3 -B manage.py pill start` 启动工作台。")
+    else:
+        lines.append("  config/team.json 已是最新，无需改动。")
+    return "\n".join(lines)
+
+
 def doctor(*, e2e: bool = False) -> dict[str, Any]:
     team = load_team()
     probe = dispatch.probe_team(team)
-    deepseek_levels = team["members"]["deepseek"]["cli"].get("effort_levels", [])
+    deepseek_member = team["members"].get("deepseek")
+    deepseek_active = isinstance(deepseek_member, dict) and deepseek_member.get("paused") is not True
+    deepseek_levels = (
+        deepseek_member["cli"].get("effort_levels", [])
+        if isinstance(deepseek_member, dict) and isinstance(deepseek_member.get("cli"), dict)
+        else []
+    )
     patches = {lvl: (DEEPSEEK_PATCH_DIR / f"{lvl}.yml").is_file() for lvl in deepseek_levels}
     st = status()
     active_pm = st["pm"]
-    required = [team["members"][name]["cli"]["executable"] for name in ("claude", "codex")]
-    required.extend(["ego-browser", "ds", "deepseek"])
-    pm_cli = team["members"][active_pm].get("cli")
+    required: list[str] = []
+    for name in ("claude", "codex"):
+        entry = team["members"].get(name)
+        if isinstance(entry, dict) and entry.get("paused") is not True and isinstance(entry.get("cli"), dict):
+            exe = entry["cli"]["executable"]
+            if exe not in required:
+                required.append(exe)
+    has_active_web = any(
+        isinstance(cfg, dict) and not isinstance(cfg.get("cli"), dict) and cfg.get("paused") is not True
+        for cfg in team["members"].values()
+    )
+    if has_active_web:
+        required.append("ego-browser")
+    if deepseek_active:
+        required.extend(["ds", "deepseek"])
+    pm_cli = team["members"][active_pm].get("cli") if active_pm in team["members"] else None
     if pm_cli and pm_cli["executable"] not in required:
         required.append(pm_cli["executable"])
     required_binaries = {k: probe["binaries"].get(k) for k in required}
     binaries_ok = all(
         path for name, path in required_binaries.items() if name not in ("ds", "deepseek")
-    ) and bool(required_binaries["ds"] or required_binaries["deepseek"])
-    ok = binaries_ok and all(patches.values()) and all(d["exists"] for d in st["databases"].values())
+    ) and (not deepseek_active or bool(required_binaries.get("ds") or required_binaries.get("deepseek")))
+    patches_ok = (not deepseek_active) or all(patches.values())
+    ok = binaries_ok and patches_ok and all(d["exists"] for d in st["databases"].values())
     mcp_http = _http_mcp_health()
     result: dict[str, Any] = {
         "ok": ok and mcp_http["ok"],
@@ -1415,6 +1931,7 @@ def main(argv: list[str] | None = None) -> int:
     from . import pm
     pm.configure(sub.add_parser("pm", help="任务卡、派单进度、成本和返修"))
     for name, help_text in (
+        ("init", "首次安装引导：扫描本机已有 CLI + 推荐清单，交互选择加入团队的成员与默认 PM"),
         ("status", "查看团队成员配置、活跃 PM、状态目录概览"),
         ("check", "只读语法审计 + 自动切 .venv 运行全量单测（0 skip 硬红绿灯）"),
         ("doctor", "体检本机必需 CLI、DeepSeek 思考档补丁与 HTTP MCP 健康状态"),
@@ -1428,6 +1945,13 @@ def main(argv: list[str] | None = None) -> int:
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--json", action="store_true")
+        if name == "init":
+            p.add_argument("--dry-run", action="store_true", help="仅扫描并展示已有/推荐 CLI 清单，不修改 config/team.json")
+            p.add_argument("--yes", "-y", action="store_true", help="非交互模式：自动启用本机已安装 CLI 并隐藏未安装 CLI")
+            p.add_argument("--members", nargs="+", help="显式指定加入团队的成员列表（空格或逗号分隔）；其余 CLI 自动隐藏")
+            p.add_argument("--pm", help="显式指定默认 PM 成员")
+            p.add_argument("--add", nargs="+", default=None, help="在当前团队基础上增量加入显示的成员")
+            p.add_argument("--remove", nargs="+", default=None, help="从团队中移出（隐藏并暂停）的成员")
         if name == "status":
             p.add_argument("--main-cli")
             p.add_argument("--main-session-id")
@@ -1488,6 +2012,29 @@ def main(argv: list[str] | None = None) -> int:
             result = pm.run(args)
             if args.action == "export-thread" and not args.out and not args.json:
                 print(result["content"], end="")
+                return 0
+        elif args.command == "init":
+            interactive = (
+                not args.yes
+                and not args.dry_run
+                and not args.json
+                and not args.members
+                and not args.add
+                and not args.remove
+                and sys.stdin.isatty()
+            )
+            if interactive:
+                result = run_init_interactive(pm=args.pm, dry_run=False)
+            else:
+                result = init_workspace(
+                    pm=args.pm,
+                    dry_run=args.dry_run,
+                    members=args.members,
+                    add=args.add,
+                    remove=args.remove,
+                )
+            if not args.json:
+                print(_render_init_summary(result, include_scan=not interactive))
                 return 0
         elif args.command == "status":
             result = status(args.main_cli, args.main_session_id)
@@ -1619,6 +2166,7 @@ def main(argv: list[str] | None = None) -> int:
             result = check()
     except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
         hints = {
+            "init": "检查 config/team.json 权限与本机 PATH 配置。",
             "pm": "检查任务编号、角色与验收记录",
             "status": "检查 config/team.json 的格式，以及 state 下配置的数据库是否可读。",
             "check": "先运行 status --json 排查配置和状态目录，再检查当前 Python 能否启动 unittest。",

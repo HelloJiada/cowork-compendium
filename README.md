@@ -8,7 +8,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-3b82f6?style=flat-square)](pyproject.toml)
 [![macOS HUD](https://img.shields.io/badge/macOS_HUD-Swift_6_Native-000000?style=flat-square&logo=swift&logoColor=white)](#native-macos-桌面胶囊-hud)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%2F_stdio-8b5cf6?style=flat-square)](#快速开始)
-[![Tests](https://img.shields.io/badge/tests-476_passed-22c55e?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/tests-488_passed-22c55e?style=flat-square)](tests/)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · [版本日志](CHANGELOG.md) · [互动团队图谱](docs/index.html) · [常见问题](FAQ.md)
@@ -104,7 +104,7 @@
 
 - **Python 3.10+**（核心 CLI、门禁、账本、路由、测试与 Web 控制台仅依赖标准库；如需 MCP Streamable HTTP 桥接可创建可选虚拟环境 `tools/.venv`）
 - **macOS 14+ & Swift 6 (`swiftc`)**（仅运行原生桌面胶囊 HUD 时需要）
-- 按需安装你实际使用的成员 CLI（缺哪个就不启用哪个，在 [`config/team.json`](config/team.json) 中按需开关 `paused`）
+- 按需安装你实际使用的成员 CLI（首次运行 `python3 -B manage.py init` 自动扫描本机已有 CLI + 推荐清单，由你交互挑选加入团队的成员与默认 PM，未加入/未安装的 CLI 自动从 HUD 与控制台隐藏）
 
 ### 2. 一分钟上手
 
@@ -112,17 +112,24 @@
 git clone https://github.com/HelloJiada/cowork-compendium.git
 cd cowork-compendium
 
-# 1. 环境体检 & 全量自检（含 Swift 6 胶囊编译校验）
+# 1. 首次交互初始化：扫描本机已有 CLI & 推荐跨家族清单 → 选出加入团队的成员 → 指派默认 PM
+#    （只显示你加入团队的 CLI；未安装/未选中的 CLI 自动隐藏，不占胶囊与控制台槽位）
+python3 -B manage.py init
+# 预览扫描结果不写入 / 非交互脚本直配：
+# python3 -B manage.py init --dry-run
+# python3 -B manage.py init --members claude,codex --pm claude
+
+# 2. 环境体检 & 全量自检（仅校验你已启用的 CLI，开箱即绿灯）
 python3 -B manage.py doctor --json
 python3 -B manage.py check --json
 
-# 2. 查看当前实时 PM、9 成员可用性、冷却与路由推荐
+# 3. 查看当前实时 PM、团队成员可用性、冷却与路由推荐
 python3 -B manage.py status --json
 
-# 3. 启动实时 Web SSE 控制台（自动绑定本机回环地址）
+# 4. 启动实时 Web SSE 控制台（自动绑定本机回环地址）
 python3 -B manage.py ui
 
-# 4. 启动原生 macOS 顶部悬浮胶囊 HUD（自动编译并连接本机中台）
+# 5. 启动原生 macOS 顶部悬浮胶囊 HUD（自动编译并连接本机中台）
 python3 -B manage.py pill start
 ```
 

@@ -336,6 +336,8 @@ def build_overview_payload(*, day: str | None = None, runs_limit: int = 30, live
             agy_today_stats["output_tokens"] += output
     members = []
     for key, entry in team["members"].items():
+        if entry.get("hidden") is True:
+            continue
         base_stats = dict(by_member.get(key) or {})
         if key == "antigravity" and agy_today_stats["calls"] > 0:
             for field, val in agy_today_stats.items():

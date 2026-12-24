@@ -199,6 +199,11 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
             raise ValueError("family must be normalized lowercase")
         if "paused" in member and not isinstance(member["paused"], bool):
             raise ValueError(f"members.{ident}.paused must be a boolean")
+        if "hidden" in member:
+            if not isinstance(member["hidden"], bool):
+                raise ValueError(f"members.{ident}.hidden must be a boolean")
+            if member["hidden"] is True and member.get("paused") is not True:
+                raise ValueError(f"members.{ident}.hidden=true requires paused=true")
         if "paused_reason" in member:
             reason = member["paused_reason"]
             if not isinstance(reason, str) or not reason.strip():

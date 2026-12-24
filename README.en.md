@@ -8,7 +8,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-3b82f6?style=flat-square)](pyproject.toml)
 [![macOS HUD](https://img.shields.io/badge/macOS_HUD-Swift_6_Native-000000?style=flat-square&logo=swift&logoColor=white)](#visual-gallery)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%2F_stdio-8b5cf6?style=flat-square)](#quick-start)
-[![Tests](https://img.shields.io/badge/tests-476_passed-22c55e?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/tests-488_passed-22c55e?style=flat-square)](tests/)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · [Changelog](CHANGELOG.md) · [Interactive Compendium](docs/index.html) · [FAQ](FAQ.md)
@@ -104,7 +104,7 @@ When you work across multiple AI CLI tools and model subscriptions (Antigravity,
 
 - **Python 3.10+** (standard library only for CLI, gates, ledger, routing, Web Console, and tests; optional `tools/.venv` if running the MCP Streamable HTTP server)
 - **macOS 14+ & Swift 6 (`swiftc`)** (only required for the native desktop HUD capsule)
-- Install whichever member CLIs you own and toggle availability in [`config/team.json`](config/team.json)
+- Install whichever member CLIs you use — on first run, `python3 -B manage.py init` scans your machine, shows installed vs. recommended cross-family CLIs, asks which ones to add to your team and who serves as default PM, and hides unselected/uninstalled CLIs from the HUD and Web Console.
 
 ### 60-Second Setup
 
@@ -112,17 +112,24 @@ When you work across multiple AI CLI tools and model subscriptions (Antigravity,
 git clone https://github.com/HelloJiada/cowork-compendium.git
 cd cowork-compendium
 
-# 1. Verify environment & run full test suite (476 tests incl. Swift 6 HUD build)
+# 1. Interactive first-run onboarding: scan local CLIs -> view installed & recommended lists
+#    -> pick team members -> assign default PM (unselected/uninstalled CLIs stay hidden)
+python3 -B manage.py init
+# Read-only preview or non-interactive scripting:
+# python3 -B manage.py init --dry-run
+# python3 -B manage.py init --members claude,codex --pm claude
+
+# 2. Verify active CLI environment & run full test suite (only checks enabled CLIs)
 python3 -B manage.py doctor --json
 python3 -B manage.py check --json
 
-# 2. Inspect active PM, live 9-member availability, cooldowns & routing
+# 3. Inspect active PM, live team availability, cooldowns & routing
 python3 -B manage.py status --json
 
-# 3. Launch the Live Web SSE Console (loopback-only)
+# 4. Launch the Live Web SSE Console (loopback-only)
 python3 -B manage.py ui
 
-# 4. Launch the Native macOS Top HUD Capsule
+# 5. Launch the Native macOS Top HUD Capsule
 python3 -B manage.py pill start
 ```
 

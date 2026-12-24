@@ -216,6 +216,8 @@ def member_views(team, ids, pm, direct, current, total, cooldowns):
     members = team['members']
     for mid in ids:
         member = members[mid]
+        if member.get('hidden') is True:
+            continue
         cli = member['cli']
         family = FAMILY.get(member['family'], member['family'])
         state, detail = member_status(member, cooldowns.get(mid))
@@ -284,7 +286,7 @@ def tools_view(team, ids, cooldowns):
     web, commands = [], []
     routes = team.get('channel_routing', {})
     for mid, member in team['members'].items():
-        if mid in ids:
+        if mid in ids or member.get('hidden') is True or member.get('cli'):
             continue
         uses = [TASK.get(task, task) + ('首选' if sequence[0] == mid else '可选')
                 for task, sequence in routes.items() if mid in sequence]
@@ -400,11 +402,19 @@ def route_flow(team, owners):
         member = members.get(owners.get(key))
         return label(name(member) if member else key)
 
+    def is_visible_channel(key):
+        if key == 'local_script':
+            return True
+        member = members.get(owners.get(key))
+        return not (isinstance(member, dict) and member.get('hidden') is True)
+
     lines = ['task([收到任务]) --> kind{任务类别？}']
     groups = {}
     for task, channels in routes.items():
         if task not in ('image', 'video'):
-            groups.setdefault(tuple(channels), []).append(task)
+            visible = tuple(ch for ch in channels if is_visible_channel(ch))
+            if visible:
+                groups.setdefault(visible, []).append(task)
     for i, (channels, tasks) in enumerate(groups.items()):
         title = label('、'.join(TASK.get(t, t) for t in tasks))
         choices = '或'.join(map(channel, channels))
@@ -443,7 +453,7 @@ def model_flow(team):
     for i, mid in enumerate(dict.fromkeys([*ORDER, *members])):
         member = members.get(mid, {})
         cli = member.get('cli')
-        if not cli:
+        if not cli or member.get('hidden') is True:
             continue
         title = label(name(member))
         model, level = model_level(cli, '')
@@ -520,6 +530,8 @@ def advanced(team, guide, ids, entry, pm, current, total, turns):
     public = {key: team[key] for key in ('schema_version', 'pm', 'pm_by_main_cli', 'review_candidates', 'channel_routing', 'task_kinds') if key in team}
     public['members'] = {}
     for mid, member in members.items():
+        if member.get('hidden') is True:
+            continue
         item = {key: member[key] for key in ('family', 'paused', 'reviewer_families') if key in member}
         if mid in ids:
             item['cli'] = {key: member['cli'][key] for key in ('default_model', 'fixed_model', 'default_effort',
@@ -551,7 +563,10 @@ def render_html(team: dict[str, Any], guide: dict[str, Any], bindings: dict[str,
     members = team['members']
     if cooldowns is None:
         cooldowns = load_cooldowns(now)
-    ids = [mid for mid in dict.fromkeys([*ORDER, *members]) if members.get(mid, {}).get('cli')]
+    ids = [
+        mid for mid in dict.fromkeys([*ORDER, *members])
+        if members.get(mid, {}).get('cli') and members.get(mid, {}).get('hidden') is not True
+    ]
     owners = channel_owners(members)
     entry, current, total, turns = session_summary(bindings, owners)
     pm = resolve_active_pm(team, main_cli=entry)
