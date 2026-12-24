@@ -85,7 +85,7 @@ class BudgetLedgerTests(unittest.TestCase):
 
     def test_estimated_tokens_when_no_usage(self):
         team = _team_with_budget(daily_calls=10)
-        attempt_id = budget.begin_dispatch(member="xiaolongbao", team=team, task_kind="writing", prompt_chars=401)
+        attempt_id = budget.begin_dispatch(member="gemini_pi", team=team, task_kind="writing", prompt_chars=401)
         budget.finish_dispatch(attempt_id, outcome="ok", output_chars=81)
         summary = budget.summarize()
         self.assertEqual(summary["totals"]["input_tokens"], 101)
@@ -239,7 +239,7 @@ class BudgetDispatchIntegrationTests(unittest.TestCase):
 
     def test_budget_cli_status_json_and_text(self):
         team = _team_with_budget(daily_calls=5)
-        attempt_id = budget.begin_dispatch(member="xiaolongbao", team=team, prompt_chars=40, task_kind="writing")
+        attempt_id = budget.begin_dispatch(member="gemini_pi", team=team, prompt_chars=40, task_kind="writing")
         budget.finish_dispatch(attempt_id, outcome="ok", usage={"input_tokens": 10, "output_tokens": 5})
         with patch.object(config, "load_team", return_value=team):
             with redirect_stdout(io.StringIO()) as output:
@@ -250,7 +250,7 @@ class BudgetDispatchIntegrationTests(unittest.TestCase):
             self.assertEqual(payload["remaining"]["calls"], 4)
             with redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(cli.main(["budget"]), 0)
-            self.assertIn("xiaolongbao", output.getvalue())
+            self.assertIn("gemini_pi", output.getvalue())
 
 
 if __name__ == "__main__":

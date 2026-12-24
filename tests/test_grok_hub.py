@@ -120,8 +120,8 @@ class GrokConfigAndGateTests(unittest.TestCase):
 
         self.assertEqual(team["pm_by_main_cli"]["grok"], "grok")
         self.assertIn("grok", team["review_candidates"])
-        self.assertIn("grok", team["members"]["xiaolongbao"]["reviewer_families"])
-        self.assertIn("grok", team["members"]["xiaohanbao"]["reviewer_families"])
+        self.assertIn("grok", team["members"]["gemini_pi"]["reviewer_families"])
+        self.assertIn("grok", team["members"]["aws_quick"]["reviewer_families"])
         for kind in (
             "research", "planning", "writing", "novel_writing",
             "doc_review", "second_opinion",
@@ -155,7 +155,7 @@ class GrokConfigAndGateTests(unittest.TestCase):
         self.assertEqual(config.resolve_member_id("grok_ro"), "grok")
         self.assertEqual(config.resolve_member_id("grok_rw"), "grok")
         self.assertEqual(config.resolve_member_id("gork"), "grok")
-        for other in ("xiaolongbao", "codex", "deepseek", "xiaohanbao"):
+        for other in ("gemini_pi", "codex", "deepseek", "aws_quick"):
             with self.subTest(author="grok", reviewer=other):
                 result = gate.check_role("grok", other)
                 self.assertTrue(result["ok"])

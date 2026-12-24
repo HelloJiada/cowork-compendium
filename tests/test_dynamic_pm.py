@@ -27,8 +27,8 @@ class DynamicPMTests(unittest.TestCase):
         direct_map = team['policies'].get('pm_direct_author_by_main_cli', {})
         self.assertEqual(cli.status()['pm'], default_pm)
         for entry, pm in (('claude', 'claude'), ('agy', 'antigravity'), ('antigravity', 'antigravity'),
-                          ('codex', 'codex'), ('deepseek', 'deepseek'), ('gemini.app', 'xiaolongbao'),
-                          ('pi', 'xiaolongbao'), ('unknown', default_pm)):
+                          ('codex', 'codex'), ('deepseek', 'deepseek'), ('gemini.app', 'gemini_pi'),
+                          ('pi', 'gemini_pi'), ('unknown', default_pm)):
             with self.subTest(entry=entry):
                 self.active.return_value = (entry, 'test')
                 st = cli.status()
@@ -50,8 +50,8 @@ class DynamicPMTests(unittest.TestCase):
             (self.root / name).write_text('verified')
         self.active.return_value = ('codex', 'old')
         for entry, expected_pm in (
-            ('gemini.app', 'xiaolongbao'),
-            ('pi', 'xiaolongbao'),
+            ('gemini.app', 'gemini_pi'),
+            ('pi', 'gemini_pi'),
             ('agy', 'antigravity'),
             ('antigravity', 'antigravity'),
         ):
@@ -61,12 +61,12 @@ class DynamicPMTests(unittest.TestCase):
             self.assertTrue(st['pm_direct_author_enabled'])
             self.assertTrue(gate.check_delivery(self.root, expected_pm, 'grok_ro', self.root / 'log',
                                                 self.root / 'review', 'code', **args)['ok'])
-            for reviewer in ('antigravity', 'xiaolongbao'):
+            for reviewer in ('antigravity', 'gemini_pi'):
                 with self.assertRaises(ValueError):
                     gate.check_role(expected_pm, reviewer, **args)
-            if expected_pm == 'xiaolongbao':
+            if expected_pm == 'gemini_pi':
                 with self.assertRaisesRegex(ValueError, 'self-CLI'):
-                    dispatch.validate_cli_dispatch('xiaolongbao', 'test', task_kind='code', reviewer='deepseek',
+                    dispatch.validate_cli_dispatch('gemini_pi', 'test', task_kind='code', reviewer='deepseek',
                         allow_self_cli=True, fallback_reason='test', fallback_evidence=self.root / 'log', **args)
             else:
                 with self.assertRaisesRegex(ValueError, 'self-CLI'):
@@ -77,9 +77,9 @@ class DynamicPMTests(unittest.TestCase):
 
     def test_override_cannot_transfer_exception(self):
         self.active.return_value = ('pi', 'old')
-        os.environ['COWORK_ACTIVE_PM'] = 'xiaolongbao'
+        os.environ['COWORK_ACTIVE_PM'] = 'gemini_pi'
         with self.assertRaisesRegex(ValueError, 'PM author'):
-            gate.check_role('xiaolongbao', 'deepseek', main_cli='claude', main_session_id='new')
+            gate.check_role('gemini_pi', 'deepseek', main_cli='claude', main_session_id='new')
         os.environ['COWORK_ACTIVE_PM'] = 'codex'
         self.assertEqual(cli.status()['pm'], 'codex')
         with self.assertRaisesRegex(ValueError, 'PM author'):
@@ -91,27 +91,27 @@ class DynamicPMTests(unittest.TestCase):
         self.active.return_value = ('pi', 'test')
         team = config.load_team()
         candidates = team['review_candidates']
-        self.assertCountEqual(candidates, ['codex', 'deepseek', 'xiaohanbao', 'grok', 'doubao', 'codebuddy', 'claude', 'antigravity'])
+        self.assertCountEqual(candidates, ['codex', 'deepseek', 'aws_quick', 'grok', 'doubao', 'codebuddy', 'claude', 'antigravity'])
         for reviewer in candidates:
             if team['members'][reviewer].get('paused') is True:
                 with self.assertRaisesRegex(ValueError, 'is paused'):
-                    gate.check_role('xiaolongbao', reviewer)
+                    gate.check_role('gemini_pi', reviewer)
             elif reviewer == 'antigravity':
                 with self.assertRaisesRegex(ValueError, 'same-family'):
-                    gate.check_role('xiaolongbao', reviewer)
+                    gate.check_role('gemini_pi', reviewer)
             else:
-                self.assertTrue(gate.check_role('xiaolongbao', reviewer)['ok'])
+                self.assertTrue(gate.check_role('gemini_pi', reviewer)['ok'])
 
     def test_routing(self):
         routes = config.load_team()['channel_routing']
-        self.assertEqual(routes['research'], ['xiaolongbao', 'xiaohanbao', 'doubao_ro', 'grok_ro', 'codebuddy_ro', 'deepseek_ro'])
-        self.assertEqual(routes['planning'], ['xiaolongbao', 'xiaohanbao', 'doubao_ro', 'grok_ro', 'deepseek_ro'])
-        self.assertEqual(routes['code'], ['xiaolongbao', 'doubao_rw', 'grok_rw', 'deepseek_rw', 'codebuddy_rw'])
-        self.assertEqual(routes['script'], ['codebuddy_rw', 'doubao_rw', 'xiaolongbao', 'grok_rw', 'deepseek_rw'])
-        self.assertEqual(routes['writing'], ['xiaolongbao', 'xiaohanbao', 'doubao_ro', 'grok_ro', 'codebuddy_ro'])
-        self.assertEqual(routes['novel_writing'], ['xiaolongbao', 'xiaohanbao', 'doubao_ro', 'grok_ro'])
+        self.assertEqual(routes['research'], ['gemini_pi', 'aws_quick', 'doubao_ro', 'grok_ro', 'codebuddy_ro', 'deepseek_ro'])
+        self.assertEqual(routes['planning'], ['gemini_pi', 'aws_quick', 'doubao_ro', 'grok_ro', 'deepseek_ro'])
+        self.assertEqual(routes['code'], ['gemini_pi', 'doubao_rw', 'grok_rw', 'deepseek_rw', 'codebuddy_rw'])
+        self.assertEqual(routes['script'], ['codebuddy_rw', 'doubao_rw', 'gemini_pi', 'grok_rw', 'deepseek_rw'])
+        self.assertEqual(routes['writing'], ['gemini_pi', 'aws_quick', 'doubao_ro', 'grok_ro', 'codebuddy_ro'])
+        self.assertEqual(routes['novel_writing'], ['gemini_pi', 'aws_quick', 'doubao_ro', 'grok_ro'])
         for kind in ('doc_review', 'second_opinion'):
-            self.assertEqual(routes[kind], ['xiaohanbao', 'doubao_ro', 'grok_ro', 'deepseek_ro', 'codex_ro'])
+            self.assertEqual(routes[kind], ['aws_quick', 'doubao_ro', 'grok_ro', 'deepseek_ro', 'codex_ro'])
 
     def test_paused_pm_fallback_and_env_override_error(self):
         team = config.load_team()
@@ -122,7 +122,7 @@ class DynamicPMTests(unittest.TestCase):
         # pm_by_main_cli mapped to a paused member skips mapping and falls back to team['pm']
         self.assertEqual(config.resolve_active_pm(team, main_cli='claude'), 'codex')
         self.assertEqual(config.resolve_active_pm(team, main_cli='agy'), 'codex')
-        self.assertEqual(config.resolve_active_pm(team, main_cli='pi'), 'xiaolongbao')
+        self.assertEqual(config.resolve_active_pm(team, main_cli='pi'), 'gemini_pi')
 
         # Explicit COWORK_ACTIVE_PM pointing to a paused member raises ValueError
         with patch.dict(os.environ, COWORK_ACTIVE_PM='claude'):
@@ -142,7 +142,7 @@ class DynamicPMTests(unittest.TestCase):
             ('claude', 'gpt-5', 'gpt-5'),
             ('codex_ro', 'gpt-5', 'gpt-5'),
             ('codex_rw', 'gpt-5', 'gpt-5'),
-            ('xiaolongbao', 'gemini-pro', 'gemini-pro'),
+            ('gemini_pi', 'gemini-pro', 'gemini-pro'),
         ):
             with self.subTest(worker=worker):
                 entry = 'codex' if worker == 'claude' else 'claude'

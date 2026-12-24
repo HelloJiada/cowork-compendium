@@ -560,7 +560,7 @@ def _validated_demo_bot(raw: object, flag: str = "--demo-bot") -> str:
     if not isinstance(members, dict) or not members:
         raise ValueError(f"{flag} 团队成员配置为空")
     core_members = {
-        "antigravity", "codex", "deepseek", "xiaolongbao", "xiaohanbao", "grok", "doubao", "codebuddy", "claude",
+        "antigravity", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude",
     }
     valid_core_members = [
         member_id

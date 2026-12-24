@@ -525,7 +525,7 @@ final class PillModel: ObservableObject {
     private var clampedBarEdge: DockEdge?
 
     nonisolated static let coreMemberIDs: [String] = [
-        "antigravity", "xiaohanbao", "claude", "codebuddy", "codex", "deepseek", "doubao", "xiaolongbao", "grok",
+        "antigravity", "aws_quick", "claude", "codebuddy", "codex", "deepseek", "doubao", "gemini_pi", "grok",
     ]
     nonisolated static let webChannelIDs: Set<String> = [
         "google_flow", "chatgpt_web",
@@ -589,16 +589,16 @@ final class PillModel: ObservableObject {
     }
 
     nonisolated static let memberBadges: [String: String] = [
-        "antigravity": "豆",
-        "xiaolongbao": "包",
-        "xiaohanbao": "堡",
-        "codex": "乐",
-        "deepseek": "米",
+        "antigravity": "A",
+        "gemini_pi": "G",
+        "aws_quick": "Q",
+        "codex": "C",
+        "deepseek": "D",
         "grok": "X",
-        "doubao": "包",
-        "codebuddy": "码",
-        "claude": "克",
-        "google_flow": "图",
+        "doubao": "B",
+        "codebuddy": "K",
+        "claude": "L",
+        "google_flow": "F",
         "chatgpt_web": "G",
     ]
 
@@ -659,14 +659,14 @@ final class PillModel: ObservableObject {
         }
         switch canonicalMemberID(raw) {
         case "antigravity": return "antigravity"
-        case "xiaohanbao": return "aws quick"
+        case "aws_quick": return "aws quick"
         case "chatgpt_web": return "chatgpt web"
         case "claude": return "claude"
         case "codebuddy": return "codebuddy"
         case "codex": return "codex"
         case "deepseek": return "deepseek"
         case "doubao": return "doubao"
-        case "xiaolongbao": return "gemini"
+        case "gemini_pi": return "gemini"
         case "google_flow": return "google flow"
         case "grok": return "grok"
         default: return canonicalMemberID(raw).lowercased()
@@ -2737,7 +2737,7 @@ func memberWorkingText(_ memberID: String?) -> String {
     switch memberID ?? "" {
     case "deepseek":
         return "写代码推进中…"
-    case "xiaolongbao":
+    case "gemini_pi":
         return "创作落盘中…"
     case "codex":
         return "严谨审查中…"
@@ -2757,7 +2757,7 @@ func completionBubbleText(_ memberID: String?, role: String?) -> String {
     switch memberID ?? "" {
     case "deepseek":
         return "跑完测试交差 ✓"
-    case "xiaolongbao":
+    case "gemini_pi":
         return "初稿搞定交差 ✓"
     default:
         return "搞定交差啦 ✓"
@@ -3041,7 +3041,7 @@ enum HUDArtworkCache {
         case "antigravity": return ("antigravity", nil)
         case "codex", "chatgpt_web": return ("chatgpt", openAIGreen)
         case "deepseek": return ("deepseek", nil)
-        case "xiaohanbao": return ("xiaohanbao", nil)
+        case "aws_quick": return ("aws_quick", nil)
         case "grok": return ("grok", .white)
         case "doubao": return ("doubao", nil)
         case "codebuddy": return ("codebuddy", nil)
@@ -3098,7 +3098,7 @@ struct ModelLogoView: View {
             return false
         }
         let id = PillModel.canonicalMemberID(raw)
-        return id == "xiaolongbao" || id == "google_flow"
+        return id == "gemini_pi" || id == "google_flow"
     }
 
     private static func hex(_ rgb: UInt32) -> Color {
@@ -3586,7 +3586,7 @@ struct OrigamiPlaneView: View {
         let ink = role.strokeColor
         ZStack(alignment: .center) {
             // Subtle dark obsidian backing matches the capsule and guarantees crisp contrast
-            // over both bright (Feishu/web) and dark (IDE) windows with zero white paper clutter.
+            // over both bright (browser/web) and dark (IDE) windows with zero white paper clutter.
             OrigamiPlaneShape(foldProgress: clampedFold)
                 .fill(Color.black.opacity(0.84))
             OrigamiPlaneShape(foldProgress: clampedFold)
@@ -6257,7 +6257,7 @@ struct PillLaunchOptions {
     var assetsDir: String?
 
     static let demoBotWhitelist: Set<String> = [
-        "all", "antigravity", "codex", "deepseek", "xiaolongbao", "xiaohanbao", "grok", "doubao", "codebuddy", "claude",
+        "all", "antigravity", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude",
     ]
 
     static func validateMemberID(_ raw: String, flag: String) throws -> String {

@@ -1,4 +1,4 @@
-"""Integration tests for the Xiaohanbao (AWS Quick / quick protocol) hub member."""
+"""Integration tests for the AWS Quick (quick protocol) hub member."""
 
 from __future__ import annotations
 
@@ -25,26 +25,26 @@ from cowork.taxonomy import (
 from tests._helpers import patch_unpaused_team
 
 
-class XiaohanbaoConfigAndGateTests(unittest.TestCase):
+class AWSQuickConfigAndGateTests(unittest.TestCase):
     def setUp(self):
         patch_unpaused_team(self, headless=True, pm="antigravity")
 
     def test_team_member_and_model_capabilities(self):
         team = config.load_team()
-        member = team["members"]["xiaohanbao"]
+        member = team["members"]["aws_quick"]
         self.assertEqual(member["name"], "AWS Quick")
-        self.assertEqual(member["aliases"], ["aws-quick"])
+        self.assertEqual(member["aliases"], ["quick"])
         self.assertEqual(member["family"], "aws_quick")
         self.assertEqual(
             member["channel"],
-            "xiaohanbao CLI (ego-browser 静默驱动 AWS Quick 网页，Plus 试用额度)",
+            "aws-quick CLI (AWS Quick adapter)",
         )
         self.assertEqual(
             member["reviewer_families"], ["gemini", "gpt", "deepseek", "grok", "doubao", "tencent"]
         )
         cli = member["cli"]
-        self.assertEqual(cli["executable"], "xiaohanbao")
-        self.assertEqual(cli["default_path"], "~/.local/bin/xiaohanbao")
+        self.assertEqual(cli["executable"], "aws-quick")
+        self.assertEqual(cli["default_path"], "~/.local/bin/aws-quick")
         self.assertEqual(cli["base_args"], [])
         self.assertTrue(cli["dynamic_model"])
         self.assertTrue(cli["dynamic_effort"])
@@ -93,12 +93,12 @@ class XiaohanbaoConfigAndGateTests(unittest.TestCase):
                 "second_opinion": "medium",
             },
         )
-        self.assertIn("xiaohanbao", team["review_candidates"])
-        self.assertIn("aws_quick", team["members"]["xiaolongbao"]["reviewer_families"])
+        self.assertIn("aws_quick", team["review_candidates"])
+        self.assertIn("aws_quick", team["members"]["gemini_pi"]["reviewer_families"])
         for kind in ("research", "planning", "writing", "novel_writing", "doc_review", "second_opinion"):
-            self.assertIn("xiaohanbao", team["channel_routing"][kind])
-        self.assertEqual(team["channel_routing"]["code"], ["xiaolongbao", "doubao_rw", "grok_rw", "deepseek_rw", "codebuddy_rw"])
-        self.assertEqual(team["channel_routing"]["script"], ["codebuddy_rw", "doubao_rw", "xiaolongbao", "grok_rw", "deepseek_rw"])
+            self.assertIn("aws_quick", team["channel_routing"][kind])
+        self.assertEqual(team["channel_routing"]["code"], ["gemini_pi", "doubao_rw", "grok_rw", "deepseek_rw", "codebuddy_rw"])
+        self.assertEqual(team["channel_routing"]["script"], ["codebuddy_rw", "doubao_rw", "gemini_pi", "grok_rw", "deepseek_rw"])
 
         self.assertTrue({"quick-fast", "quick-balanced", "quick-smart"} <= set(MODEL_CAPABILITIES))
         fast = get_model_capability("quick-fast")
@@ -132,53 +132,53 @@ class XiaohanbaoConfigAndGateTests(unittest.TestCase):
         )
 
     def test_cross_family_reviews_and_self_review_rejection(self):
-        for other in ("xiaolongbao", "codex", "deepseek"):
-            with self.subTest(author="xiaohanbao", reviewer=other):
-                result = gate.check_role("xiaohanbao", other)
+        for other in ("gemini_pi", "codex", "deepseek"):
+            with self.subTest(author="aws_quick", reviewer=other):
+                result = gate.check_role("aws_quick", other)
                 self.assertTrue(result["ok"])
-                self.assertEqual(result["author"], "xiaohanbao")
+                self.assertEqual(result["author"], "aws_quick")
                 self.assertEqual(result["reviewer"], other)
-            with self.subTest(author=other, reviewer="xiaohanbao"):
-                result = gate.check_role(other, "xiaohanbao")
+            with self.subTest(author=other, reviewer="aws_quick"):
+                result = gate.check_role(other, "aws_quick")
                 self.assertTrue(result["ok"])
                 self.assertEqual(result["author"], other)
-                self.assertEqual(result["reviewer"], "xiaohanbao")
+                self.assertEqual(result["reviewer"], "aws_quick")
         with self.assertRaisesRegex(ValueError, "author and reviewer must differ"):
-            gate.check_role("xiaohanbao", "xiaohanbao")
+            gate.check_role("aws_quick", "aws_quick")
         with self.assertRaises(ValueError):
-            gate.check_role("xiaohanbao", "aws-quick")
+            gate.check_role("aws_quick", "quick")
 
-    def test_xiaohanbao_rejects_code_and_script_tasks(self):
-        self.assertEqual(config.resolve_member_id("aws-quick"), "xiaohanbao")
+    def test_aws_quick_rejects_code_and_script_tasks(self):
+        self.assertEqual(config.resolve_member_id("quick"), "aws_quick")
         self.assertEqual(
-            sessions.protocol_for(dispatch._cli_specs()["xiaohanbao"]), "quick"
+            sessions.protocol_for(dispatch._cli_specs()["aws_quick"]), "quick"
         )
         for task_kind, profile in (("code", "development"), ("script", "script")):
             with self.subTest(task_kind=task_kind):
                 with self.assertRaisesRegex(ValueError, "不支持任务类型"):
                     dispatch.validate_cli_dispatch(
-                        "xiaohanbao", "写代码", task_kind=task_kind, task_profile=profile,
-                        reviewer="deepseek", main_cli="codex", main_session_id="xhb-main",
+                        "aws_quick", "写代码", task_kind=task_kind, task_profile=profile,
+                        reviewer="deepseek", main_cli="codex", main_session_id="aq-main",
                     )
                 with self.assertRaisesRegex(ValueError, "不支持任务类型"):
                     validate_model_capability("quick-balanced", task_kind=task_kind)
         result = dispatch.dispatch_cli(
-            "xiaohanbao", "写代码", task_kind="code", task_profile="development",
-            reviewer="deepseek", main_cli="codex", main_session_id="xhb-main",
+            "aws_quick", "写代码", task_kind="code", task_profile="development",
+            reviewer="deepseek", main_cli="codex", main_session_id="aq-main",
         )
         self.assertTrue(result.startswith("[ERROR]"))
         self.assertIn("不支持任务类型", result)
 
 
-class XiaohanbaoAdapterTests(unittest.TestCase):
+class AWSQuickAdapterTests(unittest.TestCase):
     def setUp(self):
         patch_unpaused_team(self, headless=True, pm="codex")
         self.team = config.load_team()
-        self.cli_cfg = self.team["members"]["xiaohanbao"]["cli"]
+        self.cli_cfg = self.team["members"]["aws_quick"]["cli"]
 
     def build(self, prompt="prompt", **kwargs):
         return dispatch.build_cli_command(
-            "xiaohanbao", prompt, "/fake/xiaohanbao",
+            "aws_quick", prompt, "/fake/aws-quick",
             team=self.team, _specs=dispatch._cli_specs(self.team), **kwargs,
         )
 
@@ -194,7 +194,7 @@ class XiaohanbaoAdapterTests(unittest.TestCase):
                     task_kind=task_kind, task_profile=profile,
                 )
                 self.assertEqual(command[-1], "prompt")
-                self.assertEqual(command[0], "/fake/xiaohanbao")
+                self.assertEqual(command[0], "/fake/aws-quick")
                 self.assertEqual(command[command.index("--mode") + 1], mode)
                 self.assertEqual(command.count("--json"), 1)
                 if thinking is None:
@@ -212,25 +212,25 @@ class XiaohanbaoAdapterTests(unittest.TestCase):
         ):
             with self.subTest(model=model_id):
                 command = adapter.assemble_command(
-                    executable="/fake/xiaohanbao",
+                    executable="/fake/aws-quick",
                     base_args=[],
                     flags=["--mode", model_id],
                     session_flags=[],
                     prompt="prompt",
                 )
-                self.assertEqual(command, ["/fake/xiaohanbao", "--mode", mode, "--json", "prompt"])
+                self.assertEqual(command, ["/fake/aws-quick", "--mode", mode, "--json", "prompt"])
 
     def test_quick_fast_explicit_thinking_raises(self):
         cli_cfg = dict(self.cli_cfg)
         cli_cfg.pop("task_profiles", None)
         spec = {
-            "member_id": "xiaohanbao",
+            "member_id": "aws_quick",
             "base_args": [],
             "cli_cfg": cli_cfg,
         }
         with self.assertRaisesRegex(ValueError, "quick-fast 不支持指定 thinking"):
             get_adapter("quick").build_headless_command(
-                "xiaohanbao", "prompt", "/fake/xiaohanbao",
+                "aws_quick", "prompt", "/fake/aws-quick",
                 model="quick-fast", effort="low", spec=spec,
             )
         with self.assertRaises(ValueError):
@@ -257,20 +257,20 @@ class XiaohanbaoAdapterTests(unittest.TestCase):
     def test_terminal_true_is_rejected_cleanly(self):
         with self.assertRaisesRegex(ValueError, "旧交互式终端自动打字派单模式已移除"):
             dispatch.validate_cli_dispatch(
-                "xiaohanbao", "prompt", task_kind="research", task_profile="research",
-                terminal=True, reviewer="deepseek", main_cli="codex", main_session_id="xhb-main",
+                "aws_quick", "prompt", task_kind="research", task_profile="research",
+                terminal=True, reviewer="deepseek", main_cli="codex", main_session_id="aq-main",
             )
         with patch.object(dispatch, "resolve_bin") as resolve:
             result = dispatch.dispatch_cli(
-                "xiaohanbao", "prompt", task_kind="research", task_profile="research",
-                terminal=True, reviewer="deepseek", main_cli="codex", main_session_id="xhb-main",
+                "aws_quick", "prompt", task_kind="research", task_profile="research",
+                terminal=True, reviewer="deepseek", main_cli="codex", main_session_id="aq-main",
             )
         self.assertTrue(result.startswith("[ERROR]"))
         self.assertIn("manage.py resume", result)
         resolve.assert_not_called()
         with self.assertRaisesRegex(ValueError, "仅支持原生非交互流"):
             get_adapter("quick").build_interactive_command(
-                executable="/fake/xiaohanbao", meta={}, cwd="/tmp",
+                executable="/fake/aws-quick", meta={}, cwd="/tmp",
                 session_id="conv-1",
             )
 
@@ -323,7 +323,7 @@ class XiaohanbaoAdapterTests(unittest.TestCase):
 
     def test_monitor_quick_summary_and_session(self):
         summary, session_id = monitor.summarize_stream_line(
-            "xiaohanbao",
+            "aws_quick",
             json.dumps({
                 "ok": True,
                 "status": "ok",
@@ -340,7 +340,7 @@ class XiaohanbaoAdapterTests(unittest.TestCase):
         self.assertIn("auth_blocked", summary or "")
 
 
-class XiaohanbaoDispatchResumeTests(unittest.TestCase):
+class AWSQuickDispatchResumeTests(unittest.TestCase):
     def setUp(self):
         patch_unpaused_team(self, headless=True, pm="codex")
         self.tmp = tempfile.TemporaryDirectory()
@@ -366,15 +366,15 @@ class XiaohanbaoDispatchResumeTests(unittest.TestCase):
             reviewer="deepseek",
             task_kind="research",
             task_profile="research",
-            task_id="xhb-task-1",
+            task_id="aq-task-1",
             terminal=False,
             main_cli="codex",
-            main_session_id="xhb-main-1",
+            main_session_id="aq-main-1",
         )
-        with patch.object(dispatch, "resolve_bin", return_value="/fake/xiaohanbao"), \
+        with patch.object(dispatch, "resolve_bin", return_value="/fake/aws-quick"), \
              patch.object(dispatch.subprocess, "run", side_effect=fake_run) as run:
-            first = dispatch.dispatch_cli("xiaohanbao", "第一轮调研", **options)
-            second = dispatch.dispatch_cli("xiaohanbao", "第二轮续接", **options)
+            first = dispatch.dispatch_cli("aws_quick", "第一轮调研", **options)
+            second = dispatch.dispatch_cli("aws_quick", "第二轮续接", **options)
 
         self.assertEqual(run.call_count, 2)
         self.assertIn("首轮结论", first)
@@ -383,7 +383,7 @@ class XiaohanbaoDispatchResumeTests(unittest.TestCase):
         self.assertIn("[session_id: conv-e2e-123]", second)
 
         first_cmd, second_cmd = commands
-        self.assertEqual(first_cmd[0], "/fake/xiaohanbao")
+        self.assertEqual(first_cmd[0], "/fake/aws-quick")
         self.assertEqual(first_cmd[first_cmd.index("--mode") + 1], "balanced")
         self.assertEqual(first_cmd[first_cmd.index("--thinking") + 1], "low")
         self.assertEqual(first_cmd.count("--json"), 1)
@@ -396,15 +396,15 @@ class XiaohanbaoDispatchResumeTests(unittest.TestCase):
         self.assertEqual(second_cmd.count("--json"), 1)
         self.assertEqual(second_cmd[-1], "第二轮续接")
 
-        record = sessions.get_task_session("xhb-task-1", worker="xiaohanbao")
+        record = sessions.get_task_session("aq-task-1", worker="aws_quick")
         self.assertIsNotNone(record)
         self.assertEqual(record["protocol"], "quick")
         self.assertEqual(record["session_id"], "conv-e2e-123")
         self.assertEqual(record["model"], "quick-balanced")
         self.assertEqual(record["effort"], "low")
-        self.assertEqual(record["worker_member"], "xiaohanbao")
+        self.assertEqual(record["worker_member"], "aws_quick")
 
-    def test_dispatch_xiaohanbao_passes_attach_flags_and_rejects_other_members(self):
+    def test_dispatch_aws_quick_passes_attach_flags_and_rejects_other_members(self):
         commands = []
 
         def fake_run(command, **kwargs):
@@ -423,19 +423,19 @@ class XiaohanbaoDispatchResumeTests(unittest.TestCase):
         dir_b.mkdir()
         (dir_b / "mod.py").write_text("x = 2\n", encoding="utf-8")
 
-        with patch.object(dispatch, "resolve_bin", return_value="/fake/xiaohanbao"), \
+        with patch.object(dispatch, "resolve_bin", return_value="/fake/aws-quick"), \
              patch.object(dispatch.subprocess, "run", side_effect=fake_run) as run:
             reply = dispatch.dispatch_cli(
-                "xiaohanbao",
+                "aws_quick",
                 "请分析这两个附件",
                 cwd=self.cwd,
                 reviewer="deepseek",
                 task_kind="research",
                 task_profile="research",
-                task_id="xhb-attach-1",
+                task_id="aq-attach-1",
                 terminal=False,
                 main_cli="codex",
-                main_session_id="xhb-main-attach",
+                main_session_id="aq-main-attach",
                 attach_paths=[str(file_a), dir_b],
             )
 
@@ -453,21 +453,21 @@ class XiaohanbaoDispatchResumeTests(unittest.TestCase):
         # String instead of sequence should be rejected
         with self.assertRaisesRegex(ValueError, "attach_paths 必须是路径序列"):
             dispatch.validate_cli_dispatch(
-                "xiaohanbao",
+                "aws_quick",
                 "请分析",
                 task_kind="research",
                 task_profile="research",
                 reviewer="deepseek",
                 main_cli="codex",
-                main_session_id="xhb-main-attach",
+                main_session_id="aq-main-attach",
                 attach_paths=str(file_a),
             )
 
         # Non-quick members must reject attach_paths cleanly
         for other_member, extra in (
             ("codex_ro", {"reviewer": "deepseek", "task_kind": "research", "task_profile": "research"}),
-            ("xiaolongbao", {"reviewer": "deepseek", "task_kind": "research", "task_profile": "research", "task_id": "xlb-attach-1"}),
-            ("deepseek_ro", {"reviewer": "xiaolongbao", "task_kind": "research", "task_profile": "research"}),
+            ("gemini_pi", {"reviewer": "deepseek", "task_kind": "research", "task_profile": "research", "task_id": "gpi-attach-1"}),
+            ("deepseek_ro", {"reviewer": "gemini_pi", "task_kind": "research", "task_profile": "research"}),
         ):
             with self.subTest(member=other_member):
                 with self.assertRaisesRegex(ValueError, "不支持 attach_paths"):

@@ -4,9 +4,11 @@
 
 | 能力 | 入口与验证配方 | 关键注意点 |
 | --- | --- | --- |
-| 角色、派单、审稿与交付门禁 | `python3 -B manage.py gate --help`（`check-role` / `check-dispatch` / `check-review` / `check-delivery`）；代码交付可传 `--verify-evidence <check.json>`。 | 同家族严禁互审（`claude`/`codex` 同属 `gpt`，`deepseek`/`pi` 同属 `deepseek`）；文本类直接走本机 CLI，仅 `image`/`video` 走 Web-first；`check.json` 仅证明单测通过，不替代独立审稿。 |
-| 状态与体检 | `python3 -B manage.py status --json`；`python3 -B manage.py doctor --json`。 | `doctor.ok` 不代表全部 CLI 可用，逐项核对 `binaries`；空数据库表不代表外部个人项目库健康。 |
+| 首次交互初始化 | `python3 -B manage.py init [--dry-run] [--members a,b --pm a]`。 | 自动扫描本机已安装 CLI 并展示推荐跨家族清单，按需选定活跃成员与默认 PM；未安装或未选中的成员自动在 HUD 与控制台隐藏。 |
+| 角色、派单、审稿与交付门禁 | `python3 -B manage.py gate --help`（`check-role` / `check-dispatch` / `check-review` / `check-delivery` / `check-skip`）；代码交付可传 `--verify-evidence <check.json>`。 | 同家族严禁互审（`claude`/`codex` 同属 `gpt`，`antigravity`/`gemini_pi` 同属 `gemini`）；文本类直接走本机 CLI，仅 `image`/`video` 走 Web-first；遵循 `fix_on_error` 原则，仅 `paused`/`cooldown` 可跳过；`check.json` 仅证明单测通过，不替代独立审稿。 |
+| 状态与体检 | `python3 -B manage.py status --json`；`python3 -B manage.py doctor --json`。 | `doctor.ok` 仅校验已启用 CLI 的健康状态，逐项核对 `binaries` 与 `mcp_http.stale`。 |
 | 语法与全量单测 | `python3 -B manage.py check --json > check.json`；核对退出码 `0`、`syntax.ok` 与 `tests.returncode`。 | `ast.parse` 只查语法；`unittest` 摘要内嵌在 JSON 的 `tests.stderr`。 |
+| 公开仓自动化脱敏审计 | `python3 -B tools/audit_public_repo.py`（发版或提交前执行）。 | 自动扫描私域路径、旧用户名、敏感凭据、拼音残留 ID 与死链接，作为公开仓库强门禁拦截脱敏回退。 |
 | 按需规范与模板 | 高覆盖审计：[`templates/high-coverage-audit-prompt.md`](../templates/high-coverage-audit-prompt.md)；视觉基线：[`tasks/visual_spec.template.md`](../tasks/visual_spec.template.md)。 | 仅在对应任务按需加载，不常驻通用上下文。 |
 | 项目 Skills | [`.agents/skills/code-first-ops/`](../.agents/skills/code-first-ops/SKILL.md)：Code-First 协作路由与门禁规则。 | 机检不替代发布授权、人工视觉核验或恢复授权。 |
 

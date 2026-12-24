@@ -67,7 +67,7 @@ class RouterTests(unittest.TestCase):
         self.team = config.load_team()
 
     def test_novel_preset_survives_acceptance_history(self):
-        args = dict(team=self.team, member="xiaolongbao", task_kind="novel_writing")
+        args = dict(team=self.team, member="gemini_pi", task_kind="novel_writing")
         for _ in range(3):
             aid = budget.begin_dispatch(**args, model="gemini-pro", effective_effort="medium", prompt_chars=10)
             budget.finish_dispatch(aid)
@@ -77,14 +77,14 @@ class RouterTests(unittest.TestCase):
     def test_effort_ladder_uses_capability(self):
         self.assertEqual(router.effort_ladder(self.team, "claude", "code"), ["low", "medium", "high"])
         self.assertEqual(
-            router.effort_ladder(self.team, "xiaolongbao", "novel_writing"),
+            router.effort_ladder(self.team, "gemini_pi", "novel_writing"),
             ["minimal", "low", "medium"],
         )
         self.assertEqual(router.effort_ladder(self.team, "deepseek", "code"), ["off", "low", "high"])
-        self.assertEqual(router.effort_ladder(self.team, "xiaolongbao", "script"), [])
+        self.assertEqual(router.effort_ladder(self.team, "gemini_pi", "script"), [])
 
     def test_cold_start_keeps_preset(self):
-        result = router.recommend_route(self.team, "xiaolongbao", "novel_writing")
+        result = router.recommend_route(self.team, "gemini_pi", "novel_writing")
         self.assertTrue(result["ok"])
         self.assertEqual(result["model"], "gemini-pro")
         self.assertEqual(result["effort"], "medium")
@@ -135,16 +135,16 @@ class RouterTests(unittest.TestCase):
         result = router.recommend_route(self.team, "claude", "code", explicit_effort="medium")
         self.assertEqual(result["effort"], "medium")
         self.assertEqual(result["reason"], "explicit")
-        result = router.recommend_route(self.team, "xiaolongbao", "script")
+        result = router.recommend_route(self.team, "gemini_pi", "script")
         self.assertIsNone(result["effort"])
         self.assertEqual(result["reason"], "non_reasoning")
         self.assertEqual(result["ladder"], [])
         with self.assertRaisesRegex(ValueError, "非推理模型"):
-            router.recommend_route(self.team, "xiaolongbao", "script", explicit_effort="low")
+            router.recommend_route(self.team, "gemini_pi", "script", explicit_effort="low")
 
     def test_route_cli_json(self):
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.main(["route", "--member", "xiaolongbao", "--task-kind", "novel_writing", "--json"]), 0)
+            self.assertEqual(cli.main(["route", "--member", "gemini_pi", "--task-kind", "novel_writing", "--json"]), 0)
         data = json.loads(output.getvalue())
         self.assertTrue(data["ok"])
         self.assertEqual(data["effort"], "medium")

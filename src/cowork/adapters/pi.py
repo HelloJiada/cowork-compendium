@@ -1,4 +1,4 @@
-"""Pi (xiaolongbao) CLI protocol adapter."""
+"""Pi (gemini_pi) CLI protocol adapter."""
 
 from __future__ import annotations
 

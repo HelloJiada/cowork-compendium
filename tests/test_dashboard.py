@@ -149,7 +149,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(deepseek["today"]["input_tokens"], 0)
             self.assertIsNone(deepseek["today"]["cache_hit_ratio"])
             self.assertIsNone(deepseek["today"]["pass_rate"])
-            self.assertEqual(members["xiaolongbao"]["quota"], {
+            self.assertEqual(members["gemini_pi"]["quota"], {
                 "state": "available", "remaining_ratio": 1.0, "cap_dimension": None,
                 "used": None, "cap": None, "cooldown_reset_at": None,
                 "cooldown_recorded_at": None, "cooldown_reason": None,

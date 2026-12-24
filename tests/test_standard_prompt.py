@@ -84,20 +84,20 @@ class StandardPromptTests(unittest.TestCase):
             "重构派单模块",
         )
 
-    def test_xiaolongbao_member_prefix_is_injected_once(self) -> None:
-        prefix = self.team["dispatch_prompts"]["member_prefixes"]["xiaolongbao"]
+    def test_gemini_pi_member_prefix_is_injected_once(self) -> None:
+        prefix = self.team["dispatch_prompts"]["member_prefixes"]["gemini_pi"]
         out = dispatch.apply_standard_prompt(
-            "xiaolongbao", "完成任务", task_kind="planning", team=self.team
+            "gemini_pi", "完成任务", task_kind="planning", team=self.team
         )
         self.assertTrue(out.startswith(prefix))
         self.assertTrue(out.endswith("完成任务"))
         twice = dispatch.apply_standard_prompt(
-            "xiaolongbao", out, task_kind="planning", team=self.team
+            "gemini_pi", out, task_kind="planning", team=self.team
         )
         self.assertEqual(twice, out)
         self.assertEqual(
             dispatch.apply_standard_prompt(
-                "xiaolongbao", "完成任务", task_kind="planning",
+                "gemini_pi", "完成任务", task_kind="planning",
                 skip_standard_prompt=True, team=self.team,
             ),
             "完成任务",

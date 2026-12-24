@@ -25,6 +25,19 @@ from cowork import budget, cli, dispatch, monitor, sessions
 from tests._helpers import patch_unpaused_team
 
 
+def _pid_running(pid: int) -> bool:
+    """Check local process liveness without relying on external ps permissions."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 class StreamSummaryTests(unittest.TestCase):
     def test_five_protocols_parse_summary_and_session(self):
         cases = [
@@ -173,13 +186,7 @@ class StreamingCommandTests(unittest.TestCase):
             deadline = time.time() + 3
             alive = True
             while time.time() < deadline:
-                probe = subprocess.run(
-                    ["ps", "-p", str(child_pid), "-o", "stat="],
-                    capture_output=True,
-                    text=True,
-                )
-                state = probe.stdout.strip()
-                alive = bool(state) and not state.startswith("Z")
+                alive = _pid_running(child_pid)
                 if not alive:
                     break
                 time.sleep(0.05)
@@ -285,12 +292,11 @@ class MonitorStateTests(unittest.TestCase):
     def test_pid_alive_does_not_reap_child_exit_code(self):
         proc = subprocess.Popen(["/bin/sh", "-c", "exit 7"])
         try:
-            deadline = time.time() + 3
-            while time.time() < deadline:
-                if not monitor._pid_alive(proc.pid):
-                    break
-                time.sleep(0.05)
-            self.assertFalse(monitor._pid_alive(proc.pid))
+            time.sleep(0.1)
+            zombie_probe = subprocess.CompletedProcess(["ps"], 0, "Z\n", "")
+            with patch.object(monitor.shutil, "which", return_value="/bin/ps"), \
+                 patch.object(monitor.subprocess, "run", return_value=zombie_probe):
+                self.assertFalse(monitor._pid_alive(proc.pid))
             self.assertEqual(proc.wait(timeout=3), 7)
         finally:
             if proc.poll() is None:
@@ -398,7 +404,7 @@ class MonitorCliTests(unittest.TestCase):
             encoding="utf-8",
         )
         sessions.record_task_session(
-            "task-pi", member="xiaolongbao", protocol="pi", session_id=pi_sid,
+            "task-pi", member="gemini_pi", protocol="pi", session_id=pi_sid,
             session_file=str(pi_file), cwd=cwd, status="completed",
             model="gemini-pro", effort="low",
         )
@@ -447,7 +453,7 @@ class MonitorCliTests(unittest.TestCase):
 
         bad_sid = "44444444-4444-4444-8444-444444444441"
         sessions.record_task_session(
-            "task-pi-missing-file", member="xiaolongbao", protocol="pi",
+            "task-pi-missing-file", member="gemini_pi", protocol="pi",
             session_id=bad_sid,
             session_file=str(self.root / f"missing_{bad_sid}.jsonl"),
             cwd=cwd, status="completed",
@@ -468,7 +474,7 @@ class MonitorCliTests(unittest.TestCase):
             effort="low", mode="read-only",
         )
         sessions.record_task_session(
-            "shared-task", member="xiaolongbao", protocol="pi", session_id=pi_sid,
+            "shared-task", member="gemini_pi", protocol="pi", session_id=pi_sid,
             cwd=cwd, status="completed", model="gemini-pro", effort="low",
         )
         with patch.object(dispatch, "resolve_bin", side_effect=self._fake_resolve):

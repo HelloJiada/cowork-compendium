@@ -88,7 +88,7 @@ class SessionPolicyTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/pi"), \
              patch.object(dispatch, "_run_command", side_effect=self._fake_run):
             return dispatch.dispatch_cli(
-                "xiaolongbao", "任务", task_kind=task_kind, task_profile="research",
+                "gemini_pi", "任务", task_kind=task_kind, task_profile="research",
                 cwd=str(self.cwd), terminal=False,
                 main_cli="deepseek" if main_session_id else None, main_session_id=main_session_id,
                 **kwargs,
@@ -98,7 +98,7 @@ class SessionPolicyTests(unittest.TestCase):
         rows = [
             row for row in sessions.list_bindings()
             if row.get("main_session_id") == "session-policy-main"
-            and row.get("worker") == "xiaolongbao"
+            and row.get("worker") == "gemini_pi"
         ]
         self.assertEqual(len(rows), 1)
         return rows[0]
@@ -109,7 +109,7 @@ class SessionPolicyTests(unittest.TestCase):
         for key, record in data["bindings"].items():
             if (
                 record.get("main_session_id") == "session-policy-main"
-                and record.get("worker") == "xiaolongbao"
+                and record.get("worker") == "gemini_pi"
             ):
                 updater(record)
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -187,7 +187,7 @@ class SessionPolicyTests(unittest.TestCase):
         self._dispatch(task_id="task-A")
         sid = sessions.get_task_session("task-A")["session_id"]
         payload = {"kind": "cli", "request": {
-            "member": "xiaolongbao", "prompt": "继续", "task_kind": "research", "task_profile": "research",
+            "member": "gemini_pi", "prompt": "继续", "task_kind": "research", "task_profile": "research",
             "cwd": str(self.cwd), "task_id": "task-A", "terminal": False,
         }}
         with patch.object(sys, "stdin", StringIO(json.dumps(payload))), \
@@ -244,10 +244,10 @@ class SessionPolicyTests(unittest.TestCase):
     def test_background_job_reuses_its_attempt_and_only_publishes_final_result(self):
         self.native_errors = [("NATIVE_STREAM_RESET", 1)]
         payload = {"kind": "cli", "request": {
-            "member": "xiaolongbao", "prompt": "继续", "task_kind": "research", "task_profile": "research",
+            "member": "gemini_pi", "prompt": "继续", "task_kind": "research", "task_profile": "research",
             "cwd": str(self.cwd), "task_id": "pi-job-recovery", "terminal": False,
         }}
-        attempt_id = budget.begin_dispatch(member="xiaolongbao", team=self.team, task_kind="research")
+        attempt_id = budget.begin_dispatch(member="gemini_pi", team=self.team, task_kind="research")
         with patch.dict(os.environ, {"COWORK_JOB_ATTEMPT_ID": attempt_id}), \
              patch.object(sys, "stdin", StringIO(json.dumps(payload))), \
              patch.object(reviews, "STATE_DIR", self.cwd / "jobs"), \
@@ -304,7 +304,7 @@ class SessionPolicyTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/pi"), \
              patch.object(dispatch, "_run_command", side_effect=lose_current_prompt):
             result = dispatch.dispatch_cli(
-                "xiaolongbao", "新一轮任务", task_kind="research", task_profile="research", task_id="pi-no-context",
+                "gemini_pi", "新一轮任务", task_kind="research", task_profile="research", task_id="pi-no-context",
                 cwd=str(self.cwd), terminal=False,
             )
         self.assertIn("NATIVE_CONNECTION_FAILED", result)
@@ -366,12 +366,12 @@ class SessionPolicyTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", return_value="/fake/pi"), \
              patch.object(dispatch, "_run_command", side_effect=self._fake_run):
             bad_task = dispatch.dispatch_cli(
-                "xiaolongbao", "任务", task_kind="research", task_profile="research", cwd=str(self.cwd),
+                "gemini_pi", "任务", task_kind="research", task_profile="research", cwd=str(self.cwd),
                 main_cli="deepseek", main_session_id="session-policy-main",
                 task_id="  ",
             )
             bad_flag = dispatch.dispatch_cli(
-                "xiaolongbao", "任务", task_kind="research", task_profile="research", cwd=str(self.cwd),
+                "gemini_pi", "任务", task_kind="research", task_profile="research", cwd=str(self.cwd),
                 main_cli="deepseek", main_session_id="session-policy-main",
                 fresh_session="yes",
             )
@@ -380,7 +380,7 @@ class SessionPolicyTests(unittest.TestCase):
         self.assertIn("[ERROR]", bad_flag)
         self.assertIn("fresh_session", bad_flag)
 
-    def test_xiaolongbao_requires_task_id_and_legacy_binding_rebuilds(self):
+    def test_gemini_pi_requires_task_id_and_legacy_binding_rebuilds(self):
         missing = self._dispatch()
         self.assertIn("[ERROR]", missing)
         self.assertIn("task_id", missing)

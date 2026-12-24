@@ -181,7 +181,7 @@ def render_team_routing_block(team: dict[str, Any]) -> str:
         f"- **默认 PM**：{_format_pm(pm_id, members)}",
         f"- **活跃成员**：{_format_active_members(members)}",
         f"- **当前暂停成员**：{_format_paused_members(members)}",
-        f"- **额度偏紧成员（省着用）**：{_format_low_quota_members(members)}",
+        f"- **低额度预警成员**：{_format_low_quota_members(members)}",
         f"- **主会话 PM 可直接接手（仍须跨家族复核）**：{_format_pm_direct_author(policies, members)}",
         f"- **不调度硬边界（`fix_on_error` / `gate check-skip`）**：{_format_skip_policy(policies)}",
         f"- **审阅候选（`review_candidates`）**：{_format_review_candidates(review_candidates, members)}",

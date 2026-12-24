@@ -108,8 +108,8 @@ class TestCodeFirstSkillSync(unittest.TestCase):
         forbidden_snippets = [
             "`code`/`script` 走 `codex_rw`",
             "当前 `pm=codex`，`claude` 停用中",
-            "由 `xiaolongbao` 主写",
-            "由 xiaolongbao 主写",
+            "由 `gemini_pi` 主写",
+            "由 gemini_pi 主写",
             "并行派发 `claude` + `codex`",
             "并行派发 claude + codex",
             "`claude` 与 `codex` 定位对等可按额度互换",
@@ -124,7 +124,7 @@ class TestCodeFirstSkillSync(unittest.TestCase):
         self.assertIn("python3 -B tools/sync_code_first_skill.py", rendered)
         self.assertIn("manage.py guide --json", rendered)
         self.assertIn("config/team.json", rendered)
-        self.assertIn("额度偏紧成员（省着用）", rendered)
+        self.assertIn("低额度预警成员", rendered)
         self.assertIn("主会话 PM 可直接接手（仍须跨家族复核）", rendered)
         self.assertIn("不调度硬边界", rendered)
 

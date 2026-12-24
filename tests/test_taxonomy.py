@@ -94,15 +94,15 @@ class TaxonomyTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "task_kinds"):
                         config.load_team(path)
 
-    def test_novel_writing_routes_to_medium_for_xiaolongbao(self):
+    def test_novel_writing_routes_to_medium_for_gemini_pi(self):
         cmd, meta = dispatch.build_cli_command(
-            "xiaolongbao", "写一章小说", "/fake/xiaolongbao", task_kind="novel_writing", task_profile="document"
+            "gemini_pi", "写一章小说", "/fake/gemini_pi", task_kind="novel_writing", task_profile="document"
         )
         self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-pro")
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
         self.assertEqual(meta["effort"], "medium (auto:document)")
         cmd, meta = dispatch.build_cli_command(
-            "xiaolongbao", "写一段文案", "/fake/xiaolongbao", task_kind="writing", task_profile="document"
+            "gemini_pi", "写一段文案", "/fake/gemini_pi", task_kind="writing", task_profile="document"
         )
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
         self.assertEqual(meta["effort"], "medium (auto:document)")
@@ -110,7 +110,7 @@ class TaxonomyTests(unittest.TestCase):
     def test_novel_writing_uses_text_channel_and_all_members_map_it(self):
         self.assertEqual(gate.check_dispatch(task_kind="novel_writing", channel="local_cli"), {"ok": True})
         team = config.load_team()
-        for ident in ("antigravity", "claude", "codex", "deepseek", "xiaolongbao", "xiaohanbao", "grok"):
+        for ident in ("antigravity", "claude", "codex", "deepseek", "gemini_pi", "aws_quick", "grok"):
             cli_cfg = team["members"][ident]["cli"]
             with self.subTest(member=ident):
                 self.assertIn("novel_writing", cli_cfg["effort_by_task_kind"])
@@ -118,7 +118,7 @@ class TaxonomyTests(unittest.TestCase):
                     self.assertIn("novel_writing", cli_cfg["model_by_task_kind"])
         self.assertEqual(
             team["channel_routing"]["novel_writing"],
-            ["xiaolongbao", "xiaohanbao", "doubao_ro", "grok_ro"],
+            ["gemini_pi", "aws_quick", "doubao_ro", "grok_ro"],
         )
 
     def test_taxonomy_cli(self):
@@ -189,12 +189,12 @@ class CapabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "team.json"
             bad_route = json.loads(json.dumps(team))
-            bad_route["members"]["xiaolongbao"]["cli"]["model_by_task_kind"]["writing"] = "gemini-flash"
+            bad_route["members"]["gemini_pi"]["cli"]["model_by_task_kind"]["writing"] = "gemini-flash"
             path.write_text(json.dumps(bad_route), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "不支持思考深度"):
                 config.load_team(path)
             bad_model = json.loads(json.dumps(team))
-            bad_model["members"]["xiaolongbao"]["cli"]["allowed_models"].append("gemini-unknown")
+            bad_model["members"]["gemini_pi"]["cli"]["allowed_models"].append("gemini-unknown")
             path.write_text(json.dumps(bad_model), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "未知模型"):
                 config.load_team(path)
@@ -221,7 +221,7 @@ class CapabilityTests(unittest.TestCase):
 
     def test_worker_route_clamps_explicitly_and_never_silently_lowers(self):
         cmd, meta = dispatch.build_cli_command(
-            "xiaolongbao", "写一章小说", "/fake/xiaolongbao",
+            "gemini_pi", "写一章小说", "/fake/gemini_pi",
             task_kind="novel_writing", task_profile="document", difficulty="max",
         )
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
@@ -237,11 +237,11 @@ class CapabilityTests(unittest.TestCase):
             dispatch.build_deepseek_command("/fake", task_kind="code", task_profile="development", difficulty="medium")
         with self.assertRaisesRegex(ValueError, "非推理模型"):
             dispatch.build_cli_command(
-                "xiaolongbao", "文案", "/fake/xiaolongbao",
+                "gemini_pi", "文案", "/fake/gemini_pi",
                 task_kind="writing", task_profile="copy", difficulty="low",
             )
         cmd, meta = dispatch.build_cli_command(
-            "xiaolongbao", "文案", "/fake/xiaolongbao",
+            "gemini_pi", "文案", "/fake/gemini_pi",
             task_kind="writing", task_profile="copy",
         )
         self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-flash")
@@ -252,7 +252,7 @@ class CapabilityTests(unittest.TestCase):
         cap = get_model_capability("gemini-pro")
         with self.assertRaisesRegex(ValueError, "上下文窗口预算"):
             dispatch.build_cli_command(
-                "xiaolongbao", "x" * (cap.context_window + 1), "/fake/xiaolongbao",
+                "gemini_pi", "x" * (cap.context_window + 1), "/fake/gemini_pi",
                 task_kind="writing", task_profile="document",
             )
 

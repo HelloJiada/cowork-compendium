@@ -43,8 +43,9 @@ class CompendiumTest(unittest.TestCase):
         self.assertEqual(page.count('aria-selected="true"'), 3)
         self.assertEqual(page.count('<template>flowchart TD'), 5)
         self.assertEqual(page.count('data-zoom="0"'), 5)
-        self.assertIn('../tools/vendor/mermaid.min.js', page)
-        self.assertTrue((report.ROOT / 'tools/vendor/mermaid.min.js').is_file())
+        self.assertIn('src="vendor/mermaid.min.js"', page)
+        self.assertNotIn('../tools/vendor/mermaid.min.js', page)
+        self.assertTrue((report.ROOT / 'docs/vendor/mermaid.min.js').is_file())
         self.assertIn('read_codex_review', page)
         self.assertIn('monitor_runs', page)
         for stale in ('pool_lock', 'novel_gate', '结果缓存', '自动升降一档', 'quota · lock'):
@@ -95,23 +96,23 @@ class CompendiumTest(unittest.TestCase):
             mid for mid in self.team['review_candidates']
             if mid != 'deepseek'
             and self.team['members'][mid].get('paused') is not True
-            and self.team['members'][mid]['family'] != self.team['members']['xiaolongbao']['family']
+            and self.team['members'][mid]['family'] != self.team['members']['gemini_pi']['family']
         ]
         self.team['members']['deepseek']['paused'] = True
-        self.assertEqual(report.review_pool(self.team, 'xiaolongbao'), expected)
+        self.assertEqual(report.review_pool(self.team, 'gemini_pi'), expected)
         single_page = self.render(state)
-        xlb_panel = single_page.split('aria-labelledby="card-xiaolongbao">', 1)[1].split('</article>', 1)[0]
+        gemini_panel = single_page.split('aria-labelledby="card-gemini_pi">', 1)[1].split('</article>', 1)[0]
         if len(expected) == 1:
             only_name = report.name(self.team['members'][expected[0]])
-            self.assertIn(f'{only_name} 跨家族只读复核', xlb_panel)
-            self.assertNotIn('任选一人', xlb_panel)
+            self.assertIn(f'{only_name} 跨家族只读复核', gemini_panel)
+            self.assertNotIn('任选一人', gemini_panel)
         self.team['members']['deepseek'].pop('paused', None)
         multi_page = self.render(state)
-        xlb_multi = multi_page.split('aria-labelledby="card-xiaolongbao">', 1)[1].split('</article>', 1)[0]
-        self.assertIn('任选一人跨家族只读复核', xlb_multi)
+        gemini_multi = multi_page.split('aria-labelledby="card-gemini_pi">', 1)[1].split('</article>', 1)[0]
+        self.assertIn('任选一人跨家族只读复核', gemini_multi)
         self.team['members']['deepseek']['paused'] = True
-        self.team['members']['xiaolongbao']['reviewer_families'] = ['deepseek']
-        self.assertEqual(report.review_pool(self.team, 'xiaolongbao'), [])
+        self.team['members']['gemini_pi']['reviewer_families'] = ['deepseek']
+        self.assertEqual(report.review_pool(self.team, 'gemini_pi'), [])
         page = self.render(state)
         self.assertIn('Pi CLI · Gemini Pi 担任 PM', page)
         self.assertIn('当前 PM 兼任主写', page)
@@ -123,7 +124,7 @@ class CompendiumTest(unittest.TestCase):
             self.assertNotIn('当前 PM 兼任主写', self.render(state))
 
     def test_model_groups_and_escaping(self):
-        cli = self.team['members']['xiaolongbao']['cli']
+        cli = self.team['members']['gemini_pi']['cli']
         self.assertEqual(report.task_groups(cli).count('<strong>'), 2)
         cli['model_by_task_kind']['code'] = 'dynamic-model'
         self.team['members']['codex']['name'] = '<x>'
@@ -174,18 +175,18 @@ class CompendiumTest(unittest.TestCase):
 
     def test_member_cooldown_status_and_expiry(self):
         self.team['members']['claude']['paused'] = True
-        for mid in ('codex', 'antigravity', 'xiaolongbao', 'deepseek'):
+        for mid in ('codex', 'antigravity', 'gemini_pi', 'deepseek'):
             self.team['members'][mid].pop('paused', None)
         self.quota.write_text(json.dumps({'cooldowns': {
             'codex': {'reset_at': '2026-12-23T09:49:00+08:00', 'reason': 'OpenAI usage limit reached'},
             'antigravity': {'reset_at': '2026-12-21T14:37:42+08:00', 'reason': 'AGY quota reached'},
-            'xiaolongbao': {'reset_at': '2026-01-01T00:00:00+08:00', 'reason': 'expired'},
+            'gemini_pi': {'reset_at': '2026-01-01T00:00:00+08:00', 'reason': 'expired'},
         }}), encoding='utf-8')
         now = datetime.fromisoformat('2026-12-20T00:00:00+08:00')
         page = report.render_html(self.team, self.guide, {}, generated='2026-12-20 10:00:00', now=now)
         for mid, expected in (
             ('claude', '已暂停'), ('codex', '冷却中'), ('antigravity', '冷却中'),
-            ('xiaolongbao', '已启用'), ('deepseek', '已启用'),
+            ('gemini_pi', '已启用'), ('deepseek', '已启用'),
         ):
             card = page.split(f'id="card-{mid}"', 1)[1].split('</button>', 1)[0]
             self.assertRegex(card, rf'<span class="seal"[^>]*>{expected}</span>')
@@ -198,7 +199,7 @@ class CompendiumTest(unittest.TestCase):
         panel = page.split('aria-labelledby="card-codex">', 1)[1].split('</article>', 1)[0]
         self.assertIn('额度冷却中，预计 2026-12-23 09:49 恢复', panel)
         self.assertNotIn('OpenAI usage limit reached', page)
-        self.assertNotIn('codex', report.review_pool(self.team, 'xiaolongbao', {'codex': {}}))
+        self.assertNotIn('codex', report.review_pool(self.team, 'gemini_pi', {'codex': {}}))
         self.assertNotIn('expired', page)
         self.assertIn('已启用</span>', page)
         self.quota.write_text('{', encoding='utf-8')

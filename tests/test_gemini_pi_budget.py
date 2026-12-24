@@ -57,7 +57,7 @@ class PiDispatchBudgetTests(unittest.TestCase):
         with patch.object(dispatch, "load_team", return_value=self.team), \
              patch.object(dispatch, "resolve_bin", return_value=str(self.script)):
             return dispatch.dispatch_cli(
-                "xiaolongbao", "任务", reviewer="deepseek", task_kind=task_kind, task_profile="research",
+                "gemini_pi", "任务", reviewer="deepseek", task_kind=task_kind, task_profile="research",
                 cwd=str(self.root), terminal=False, **kwargs,
             )
 

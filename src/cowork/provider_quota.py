@@ -6,7 +6,7 @@ zero token spend, zero credential file reads):
 - codex (`codex app-server --listen stdio://` -> `account/rateLimits/read`)
 - grok (`grok usage --json`)
 
-Members without an official remaining-quota CLI (deepseek, xiaolongbao, xiaohanbao)
+Members without an official remaining-quota CLI (deepseek, gemini_pi, aws_quick)
 are intentionally omitted rather than estimated locally.
 """
 from __future__ import annotations

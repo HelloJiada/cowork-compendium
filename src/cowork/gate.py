@@ -39,7 +39,7 @@ def __getattr__(name: str):
 WEB_CHANNELS = frozenset({"google_flow", "chatgpt_web"})
 VISUAL_CHANNELS = WEB_CHANNELS
 ALL_DISPATCH_CHANNELS = sorted(WEB_CHANNELS | {"local_cli"})
-PLATFORMS = ("generic", "toutiao", "xiaohongshu")
+PLATFORMS = ("generic", "blog", "social")
 FALLBACK_REASONS = ("quota_exhausted", "web_unavailable", "auth_or_captcha")
 
 

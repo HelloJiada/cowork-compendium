@@ -8,7 +8,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-3b82f6?style=flat-square)](pyproject.toml)
 [![macOS HUD](https://img.shields.io/badge/macOS_HUD-Swift_6_Native-000000?style=flat-square&logo=swift&logoColor=white)](#visual-gallery)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%2F_stdio-8b5cf6?style=flat-square)](#quick-start)
-[![Tests](https://img.shields.io/badge/tests-488_passed-22c55e?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/tests-495_passed-22c55e?style=flat-square)](tests/)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · [Changelog](CHANGELOG.md) · [Interactive Compendium](docs/index.html) · [FAQ](FAQ.md)
@@ -46,7 +46,7 @@ When you work across multiple AI CLI tools and model subscriptions (Antigravity,
 
 > **Full 1080p Product Demo Video (23.5s · macOS HUD + Live Web SSE Console + Interactive Compendium + CLI Gates)**:
 > - Direct repo file: [`docs/assets/showcase/demo-v3.mp4`](docs/assets/showcase/demo-v3.mp4)
-> - Or stream/download from **[GitHub Release v3.0.0](https://github.com/HelloJiada/cowork-compendium/releases/tag/v3.0.0)**
+> - Or stream/download from **[GitHub Release v3.0.0](https://github.com/stilljade/cowork-compendium/releases/tag/v3.0.0)**
 
 </div>
 
@@ -102,14 +102,15 @@ When you work across multiple AI CLI tools and model subscriptions (Antigravity,
 
 ### Prerequisites
 
-- **Python 3.10+** (standard library only for CLI, gates, ledger, routing, Web Console, and tests; optional `tools/.venv` if running the MCP Streamable HTTP server)
-- **macOS 14+ & Swift 6 (`swiftc`)** (only required for the native desktop HUD capsule)
-- Install whichever member CLIs you use — on first run, `python3 -B manage.py init` scans your machine, shows installed vs. recommended cross-family CLIs, asks which ones to add to your team and who serves as default PM, and hides unselected/uninstalled CLIs from the HUD and Web Console.
+- **Python 3.10+**: Core CLI, gates, ledger, routing, and unit tests depend **only on the Python standard library**.
+- **Optional `[mcp]` extras (required for the Live Web SSE Console & macOS HUD)**: Both the **Live Web SSE Console** and the **macOS Desktop HUD Capsule** communicate through the local HTTP MCP server (`127.0.0.1:8765`). Before using them, install the optional `[mcp]` dependency (for example, create `tools/.venv` and install `.[mcp]`), start the server with `bash tools/restart_cowork_http_mcp.sh`, and then run `python3 -B manage.py ui --open` or `python3 -B manage.py pill start`.
+- **macOS 14+ & Swift 6 (`swiftc`)**: Only required for the native desktop HUD capsule.
+- **Install the member CLIs you actually use**: On first run, `python3 -B manage.py init` scans your machine, shows installed vs. recommended cross-family CLIs, asks which ones to add to your team and who serves as default PM, and hides unselected/uninstalled CLIs from the HUD and Web Console.
 
 ### 60-Second Setup
 
 ```bash
-git clone https://github.com/HelloJiada/cowork-compendium.git
+git clone https://github.com/stilljade/cowork-compendium.git
 cd cowork-compendium
 
 # 1. Interactive first-run onboarding: scan local CLIs -> view installed & recommended lists
@@ -126,20 +127,32 @@ python3 -B manage.py check --json
 # 3. Inspect active PM, live team availability, cooldowns & routing
 python3 -B manage.py status --json
 
-# 4. Launch the Live Web SSE Console (loopback-only)
-python3 -B manage.py ui
+# 4. Install optional [mcp] extras & start the local HTTP MCP server (127.0.0.1:8765)
+python3 -m venv tools/.venv
+tools/.venv/bin/pip install -e ".[mcp]"
+bash tools/restart_cowork_http_mcp.sh
 
-# 5. Launch the Native macOS Top HUD Capsule
+# 5. Open the Live Web SSE Console (opens http://127.0.0.1:8765/dashboard)
+python3 -B manage.py ui --open
+
+# 6. Launch the Native macOS Top HUD Capsule (incremental build -> connects to 127.0.0.1:8765)
 python3 -B manage.py pill start
 ```
 
 ### End-to-End Collaboration Loop
 
 ```bash
-# Open a task card (writes tasks/<task_id>/brief.md)
-python3 -B manage.py pm start --task-id feat-oauth-pkce \
+# Open a task card (writes tasks/<task_id>/brief.md; export thread.md on demand via pm export-thread)
+python3 -B manage.py pm start \
+  --task-id feat-oauth-pkce \
+  --task-kind code \
   --goal "Implement OAuth PKCE refresh flow with concurrency lock" \
-  --author antigravity --reviewer doubao --task-kind code
+  --scope "Modify only src/auth/pkce.py and tests/test_pkce.py" \
+  --deliverable "PKCE refresh implementation, concurrency lock, and unit tests" \
+  --verify "python3 -B manage.py check --json" \
+  --stop "Do not touch unrelated auth modules; do not commit or push" \
+  --author antigravity \
+  --reviewer doubao
 
 # Enforce cross-family author/reviewer separation before dispatch
 python3 -B manage.py gate check-role --author antigravity --reviewer doubao
@@ -149,7 +162,15 @@ python3 -B manage.py monitor
 python3 -B manage.py resume --task-id feat-oauth-pkce
 
 # Verify task card + author log + cross-family read-only review before delivery
-python3 -B manage.py gate check-delivery --task-id feat-oauth-pkce --attempt-id <attempt_id>
+python3 -B manage.py gate check-delivery \
+  --task-dir tasks/feat-oauth-pkce \
+  --author antigravity \
+  --reviewer doubao \
+  --author-log tasks/feat-oauth-pkce/author.log \
+  --review-file tasks/feat-oauth-pkce/review_doubao.md \
+  --task-kind code \
+  --task-id feat-oauth-pkce \
+  --attempt-id <attempt_id>
 
 # Regenerate the offline interactive compendium (docs/index.html)
 python3 -B tools/render_compendium_html.py --out docs/index.html
@@ -165,7 +186,7 @@ cowork-compendium/
 ├── config/
 │   ├── team.json                   # Single source of truth: 9 CLI members + 2 web media channels, families, model tiers, avoid_windows & policies
 │   ├── guide.json                  # Collaboration guide metadata
-│   └── deepseek_patches/           # DeepSeek reasoning effort patch configs
+│   └── deepseek_patches/           # Optional reasoning-effort patch configs
 ├── src/cowork/
 │   ├── cli.py / mcp_server.py      # CLI & MCP Streamable HTTP / stdio bridge
 │   ├── dispatch.py / router.py     # Native non-interactive dispatch, scoring & task-profile model selection
@@ -174,18 +195,24 @@ cowork-compendium/
 │   ├── budget.py / sessions.py     # Thread-safe (inode, mtime_ns, size) in-process ledger cache & session bindings
 │   ├── monitor.py / terminal.py    # Live stream summarizer & foreground macOS Terminal takeover
 │   ├── dashboard.py / dashboard.html# Zero-build Live Web SSE Console
-│   ├── adapters/                   # 9-CLI pluggable adapters (antigravity / claude / codex / deepseek / doubao / codebuddy / quick / grok / pi)
+│   ├── adapters/                   # 9-CLI pluggable adapters (antigravity / claude / codex / deepseek / doubao / codebuddy / aws_quick / grok / gemini_pi)
 │   └── pill/
 │       ├── CoWorkPill.swift        # Native Swift 6 + SwiftUI desktop HUD (origami flights, bubbles, cards, 24h chart)
 │       ├── manager.py              # Fingerprint build, lifecycle & opt-in login autostart
 │       └── assets/                 # HUD member emblem assets
 ├── docs/
 │   ├── index.html                  # Offline interactive compendium
+│   ├── vendor/
+│   │   └── mermaid.min.js          # Single local offline Mermaid runtime
 │   └── assets/
 │       ├── members/                # 9 minimalist geometric monochrome member SVGs
 │       └── showcase/               # v3.0 Retina screenshots, animated GIF & 1080p demo MP4
-├── tools/                          # MCP restart script, compendium renderer & skill sync tool
-├── tests/                          # 476 unit & integration tests (incl. Swift 6 release compilation)
+├── tools/
+│   ├── restart_cowork_http_mcp.sh  # Local HTTP MCP server restart script
+│   ├── render_compendium_html.py   # Offline interactive compendium renderer
+│   ├── sync_code_first_skill.py    # Team routing block sync utility
+│   └── audit_public_repo.py        # Automated public-repo desensitization audit gate
+├── tests/                          # 495 unit & integration tests (incl. desensitization gate & Swift 6 release compilation)
 └── *.template.md / FAQ.md          # Reusable SOP, team roster, project registry & task templates
 ```
 

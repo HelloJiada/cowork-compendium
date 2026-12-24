@@ -258,11 +258,11 @@ class HeadlessCommandTests(AdapterTestBase):
     def test_pi_headless_and_session_shapes(self):
         cid = "44444444-4444-4444-8444-444444444444"
         command, meta = self.build(
-            "pi", "xiaolongbao", "prompt", task_kind="research", task_profile="research",
+            "pi", "gemini_pi", "prompt", task_kind="research", task_profile="research",
             session={"protocol": "pi", "new_session_id": cid},
         )
         dispatched, dispatched_meta = dispatch.build_cli_command(
-            "xiaolongbao", "prompt", "/fake/bin", team=self.team, _specs=self.specs,
+            "gemini_pi", "prompt", "/fake/bin", team=self.team, _specs=self.specs,
             task_kind="research", task_profile="research",
             session={"protocol": "pi", "new_session_id": cid},
         )
@@ -275,25 +275,25 @@ class HeadlessCommandTests(AdapterTestBase):
         self.assertIn("--print", command)
 
         fresh, _ = self.build(
-            "pi", "xiaolongbao", "prompt", task_kind="research", task_profile="research",
+            "pi", "gemini_pi", "prompt", task_kind="research", task_profile="research",
             session={"protocol": "pi", "new_session_id": cid},
         )
         self.assertEqual(fresh[fresh.index("--session-id") + 1], cid)
         resumed, _ = self.build(
-            "pi", "xiaolongbao", "prompt", task_kind="research", task_profile="research",
+            "pi", "gemini_pi", "prompt", task_kind="research", task_profile="research",
             session={"protocol": "pi", "resume_session_id": cid, "resume_file": "/tmp/s.jsonl"},
         )
         self.assertEqual(resumed[resumed.index("--session") + 1], "/tmp/s.jsonl")
         self.assertNotIn("--session-id", resumed)
         with self.assertRaisesRegex(ValueError, "new_session_id"):
             self.build(
-                "pi", "xiaolongbao", "prompt", task_kind="research", task_profile="research",
+                "pi", "gemini_pi", "prompt", task_kind="research", task_profile="research",
                 session={"protocol": "pi"},
             )
 
     def test_pi_gemini_auto_has_no_thinking_and_unsupported_meta(self):
         command, meta = self.build(
-            "pi", "xiaolongbao", "prompt", task_kind="research", task_profile="copy",
+            "pi", "gemini_pi", "prompt", task_kind="research", task_profile="copy",
         )
         self.assertNotIn("--thinking", command)
         self.assertEqual(meta["model"], "gemini-flash")

@@ -181,7 +181,7 @@ class UsageAndCacheTests(unittest.TestCase):
 
         specs = dispatch._cli_specs()
         key, scope = sessions.binding_scope(
-            ("deepseek", "main-usage-flag"), "xiaolongbao", specs["xiaolongbao"], "/tmp",
+            ("deepseek", "main-usage-flag"), "gemini_pi", specs["gemini_pi"], "/tmp",
         )
         sessions.update_success(key, scope, "12345678-1234-1234-1234-123456789abc", usage=pi)
         binding = next(row for row in sessions.list_bindings() if row["main_session_id"] == "main-usage-flag")

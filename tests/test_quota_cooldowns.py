@@ -171,7 +171,7 @@ class QuotaCooldownTests(unittest.TestCase):
             self.assertEqual(avail["grok"]["source"], "dynamic")
             self.assertEqual(avail["codex"]["state"], "low_quota")
             self.assertEqual(avail["codex"]["source"], "config")
-            self.assertEqual(avail["xiaolongbao"]["state"], "available")
+            self.assertEqual(avail["gemini_pi"]["state"], "available")
 
             # After reset_at, dynamic low_quota expires automatically.
             later = datetime.fromisoformat("2026-12-10T10:31:00+08:00")
@@ -184,18 +184,18 @@ class QuotaCooldownTests(unittest.TestCase):
             out = __import__("io").StringIO()
             with patch("sys.stdout", out):
                 self.assertEqual(cli.main([
-                    "quota", "low", "--member", "xiaohanbao", "--reason", "试用临期",
+                    "quota", "low", "--member", "aws_quick", "--reason", "试用临期",
                     "--reset-at", "2026-12-10T12:00:00+08:00",
                 ]), 0)
-            self.assertIn('"member": "xiaohanbao"', out.getvalue())
+            self.assertIn('"member": "aws_quick"', out.getvalue())
             st = cli.status()
-            self.assertIn("xiaohanbao", st["low_quota_members"])
-            self.assertEqual(st["members"]["xiaohanbao"]["state"], "low_quota")
+            self.assertIn("aws_quick", st["low_quota_members"])
+            self.assertEqual(st["members"]["aws_quick"]["state"], "low_quota")
             guide_text = cli.render_guide(cli.guide_payload())
             self.assertIn("[LOW QUOTA:", guide_text)
             self.assertIn("[COOLDOWN:", guide_text)
             with patch("sys.stdout", out):
-                self.assertEqual(cli.main(["quota", "clear-low", "--member", "xiaohanbao"]), 0)
+                self.assertEqual(cli.main(["quota", "clear-low", "--member", "aws_quick"]), 0)
             self.assertTrue(mcp_server.quota("low", member="grok", reason="mcp low")["ok"])
             self.assertIn("grok", mcp_server.quota("status")["low_quota"])
             self.assertTrue(mcp_server.quota("clear_low", member="grok")["removed"])
@@ -224,12 +224,12 @@ class QuotaCooldownTests(unittest.TestCase):
         from cowork import config, gate as gate_mod
         team = config.load_team()
         # Available and low_quota members CANNOT be skipped (fix_on_error policy).
-        for ident in ("xiaohanbao", "codex", "deepseek"):
+        for ident in ("aws_quick", "codex", "deepseek"):
             with self.subTest(member=ident), self.assertRaisesRegex(ValueError, "禁止跳过调度"):
                 gate_mod.check_skip_member(ident, team=team, quota_path=self.path, now=self.now)
         # Cooldown member CAN be skipped.
-        quota.set_cooldown("xiaohanbao", "2026-12-10T11:00:00+08:00", reason="exhausted", path=self.path, now=self.now, team=team)
-        res_cd = gate_mod.check_skip_member("xiaohanbao", team=team, quota_path=self.path, now=self.now)
+        quota.set_cooldown("aws_quick", "2026-12-10T11:00:00+08:00", reason="exhausted", path=self.path, now=self.now, team=team)
+        res_cd = gate_mod.check_skip_member("aws_quick", team=team, quota_path=self.path, now=self.now)
         self.assertTrue(res_cd["ok"])
         self.assertEqual(res_cd["state"], "cooldown")
         # Paused member CAN be skipped.
@@ -243,7 +243,7 @@ class QuotaCooldownTests(unittest.TestCase):
         with patch.object(quota, "COOLDOWN_FILE", self.path), patch.object(quota, "_now", side_effect=lambda value: value or self.now):
             out = __import__("io").StringIO()
             with patch("sys.stdout", out):
-                self.assertEqual(cli.gate_main(["check-skip", "--member", "xiaohanbao"]), 0)
+                self.assertEqual(cli.gate_main(["check-skip", "--member", "aws_quick"]), 0)
             self.assertIn('"state": "cooldown"', out.getvalue())
             out_err = __import__("io").StringIO()
             with patch("sys.stdout", out_err):
@@ -266,7 +266,7 @@ class QuotaCooldownTests(unittest.TestCase):
             self.assertIn("live_routing", st)
             self.assertIn("live_review_candidates", st)
             so = st["live_routing"]["second_opinion"]
-            self.assertIn("xiaohanbao", so["available"])
+            self.assertIn("aws_quick", so["available"])
             self.assertIn("doubao_ro", so["available"])
             self.assertIn("grok_ro", so["unavailable"])
             self.assertNotIn("grok_ro", so["available"])
@@ -274,7 +274,7 @@ class QuotaCooldownTests(unittest.TestCase):
             self.assertIn("codex_ro", so["low_quota"])
             self.assertEqual(st["live_routing"]["deterministic"]["available"], ["local_script"])
             rev_ids = [item["id"] for item in st["live_review_candidates"]]
-            self.assertIn("xiaohanbao", rev_ids)
+            self.assertIn("aws_quick", rev_ids)
             self.assertIn("doubao", rev_ids)
             self.assertNotIn("grok", rev_ids)
 
@@ -289,7 +289,7 @@ class QuotaCooldownTests(unittest.TestCase):
                 now=self.now,
             )
             channels = [c["channel"] for c in cands]
-            self.assertEqual(channels[:2], ["xiaohanbao", "doubao_ro"])
+            self.assertEqual(channels[:2], ["aws_quick", "doubao_ro"])
             self.assertNotIn("grok_ro", channels)
             self.assertTrue(all(c["family"] not in ("gemini", "grok") for c in cands))
             hint = quota.format_fallback_hint(
@@ -300,7 +300,7 @@ class QuotaCooldownTests(unittest.TestCase):
                 now=self.now,
             )
             self.assertIn("[fallback-candidates]", hint)
-            self.assertIn("xiaohanbao", hint)
+            self.assertIn("aws_quick", hint)
             self.assertIn("doubao_ro", hint)
             self.assertIn("低额度备选", hint)
 
@@ -328,7 +328,7 @@ class QuotaCooldownTests(unittest.TestCase):
                 )
             self.assertIn("[auto-cooldown:", err_msg)
             self.assertIn("[fallback-candidates]", err_msg)
-            self.assertIn("xiaohanbao", err_msg)
+            self.assertIn("aws_quick", err_msg)
             self.assertIn("doubao_ro", err_msg)
 
     def test_deepseek_peak_hours_avoid_window(self):
@@ -349,7 +349,7 @@ class QuotaCooldownTests(unittest.TestCase):
             # Deprioritized behind normal and non-avoid low_quota members in review_candidates / fallback
             rev_ids = [item["id"] for item in quota.live_review_candidates(availability=avail)]
             self.assertEqual(rev_ids[-1], "deepseek")
-            cands = quota.fallback_candidates("xiaolongbao", task_kind="doc_review", availability=avail)
+            cands = quota.fallback_candidates("gemini_pi", task_kind="doc_review", availability=avail)
             self.assertEqual(cands[-1]["member"], "deepseek")
 
         for ts in (lunch_break, evening_off, weekend_morning):

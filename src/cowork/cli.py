@@ -334,16 +334,16 @@ def _http_mcp_e2e(mcp_http: dict[str, Any]) -> dict[str, Any]:
 _AUTO_HIDDEN_PREFIX = "未检测到本机 CLI"
 _NOT_IN_TEAM_REASON = "未加入团队（已从视图隐藏）"
 _PM_FALLBACK_ORDER = (
-    "antigravity", "claude", "codex", "xiaolongbao", "deepseek",
-    "doubao", "codebuddy", "xiaohanbao", "grok",
+    "antigravity", "claude", "codex", "gemini_pi", "deepseek",
+    "doubao", "codebuddy", "aws_quick", "grok",
 )
 _CLI_RECOMMEND_NOTES: dict[str, str] = {
     "antigravity": "全局调度、规划与全栈实现",
     "claude": "复杂架构设计与深度代码审查",
     "codex": "代码实现、调试与跨家族只读复核",
     "deepseek": "高性价比推理、代码实现与只读复核",
-    "xiaolongbao": "长文档写作、调研与开发",
-    "xiaohanbao": "跨家族只读复核与方案规划",
+    "gemini_pi": "长文档写作、调研与开发",
+    "aws_quick": "跨家族只读复核与方案规划",
     "doubao": "跨家族只读复核与轻量代码实现",
     "codebuddy": "轻量开发与多家族复核",
     "grok": "跨家族复核与快查分析",
@@ -1465,7 +1465,7 @@ def _resume_executable(protocol: str, record: dict[str, Any], team: dict[str, An
         return executable or spec["executable"]
     return {
         "codex": "codex", "claude": "claude", "pi": "pi",
-        "agy": "agy", "quick": "xiaohanbao", "grok": "grok",
+        "agy": "agy", "quick": "aws_quick", "grok": "grok",
         "doubao": "doubao", "codebuddy": "codebuddy",
     }.get(protocol)
 
@@ -1529,8 +1529,8 @@ def resume_task(task_id: str, *, member: str | None = None, dry_run: bool = Fals
     if protocol == "quick":
         raise ValueError(
             f'任务 {normalized} 的 quick 会话不支持交互终端接管；'
-            f'请直接使用 xiaohanbao --conversation-id {session_id} "..." '
-            f'或通过 dispatch_cli("xiaohanbao", ..., task_id=...) 续接'
+            f'请直接使用 aws_quick --conversation-id {session_id} "..." '
+            f'或通过 dispatch_cli("aws_quick", ..., task_id=...) 续接'
         )
     cwd = record.get("cwd") or dispatch.DEFAULT_CWD
     if not isinstance(cwd, str) or not cwd:

@@ -706,9 +706,9 @@ def _adapter_for_cli_spec(spec: dict[str, Any]) -> Any:
         protocol = {
             "codex": "codex",
             "claude": "claude",
-            "xiaolongbao": "pi",
+            "gemini_pi": "pi",
             "antigravity": "agy",
-            "xiaohanbao": "quick",
+            "aws_quick": "quick",
             "grok": "grok",
             "doubao": "doubao",
             "codebuddy": "codebuddy",
@@ -830,7 +830,7 @@ def enforce_dispatch_gates(
         active = sessions.get_active_main()
         entry = active[0] if active else ""
     active_pm = resolve_active_pm(data, main_cli=entry)
-    if canonical == active_pm == "xiaolongbao":
+    if canonical == active_pm == "gemini_pi":
         raise ValueError("PM self-CLI dispatch is blocked; execute in current session")
     if canonical == active_pm and (not nonempty(fallback_reason) or not evidence(fallback_evidence)):
         raise ValueError("PM author requires a nonempty fallback reason and evidence file")
@@ -1104,7 +1104,7 @@ def validate_cli_dispatch(
         entry=entry,
         allow_self_cli=allow_self_cli,
     )
-    if specs[member]["member_id"] == "xiaolongbao" and sessions.normalize_task_id(task_id) is None:
+    if specs[member]["member_id"] == "gemini_pi" and sessions.normalize_task_id(task_id) is None:
         raise ValueError(
             "Gemini Pi派单必须传 task_id（同一任务续调用同一 task_id；新任务换新 task_id，默认新建会话）"
         )

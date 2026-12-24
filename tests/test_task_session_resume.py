@@ -24,7 +24,7 @@ class TaskSessionRegistryTests(unittest.TestCase):
 
     def test_record_get_list_and_cli(self):
         entry = sessions.record_task_session(
-            "task-1", member="xiaolongbao", protocol="pi", session_id="11111111-1111-1111-1111-111111111111",
+            "task-1", member="gemini_pi", protocol="pi", session_id="11111111-1111-1111-1111-111111111111",
             session_file="/tmp/session.jsonl", cwd="/tmp/project", status="completed",
             model="gemini-pro", effort="low", prompt_chars=10,
         )
@@ -42,7 +42,7 @@ class TaskSessionRegistryTests(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["task"]["protocol"], "pi")
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli.main(["sessions", "tasks"]), 0)
-        self.assertIn("task-1 -> xiaolongbao/pi", out.getvalue())
+        self.assertIn("task-1 -> gemini_pi/pi", out.getvalue())
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli.main(["sessions", "tasks", "--task-id", "missing", "--json"]), 1)
         self.assertFalse(json.loads(out.getvalue())["ok"])
@@ -52,13 +52,13 @@ class TaskSessionRegistryTests(unittest.TestCase):
         path = sessions.TASK_SESSIONS_FILE
         path.parent.mkdir(parents=True)
         previous = {
-            "task_id": "shared", "member": "xiaolongbao", "protocol": "pi",
+            "task_id": "shared", "member": "gemini_pi", "protocol": "pi",
             "cwd": str(path.parent), "model": "test-model", "effort": "low",
             "session_id": "old-pi", "status": "completed", "attempt_count": 1,
             "attempts": [{"session_id": "old-pi", "status": "completed"}],
         }
         path.write_text(json.dumps({"schema_version": 1, "tasks": {"shared": previous}}))
-        old = sessions.get_task_session("shared", worker="xiaolongbao")
+        old = sessions.get_task_session("shared", worker="gemini_pi")
         self.assertEqual(old["attempts"], previous["attempts"])
         sessions.record_task_session(
             "shared", member="codex_ro", worker_member="codex", protocol="codex",
@@ -66,14 +66,14 @@ class TaskSessionRegistryTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(path.read_text())["schema_version"], 2)
         sessions.record_task_session(
-            "shared", member="xiaolongbao", protocol="pi", session_id="next-pi",
+            "shared", member="gemini_pi", protocol="pi", session_id="next-pi",
             cwd=str(path.parent), model="test-model", effort="low", note="fresh_session",
         )
         self.assertEqual(sessions.get_task_session("shared", worker="codex_ro")["session_id"], "codex-session")
         self.assertEqual(sessions.get_task_session("shared")["attempt_count"], 2)
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli.main(["sessions", "tasks", "--task-id", "shared", "--json"]), 0)
-        self.assertEqual({row["worker"] for row in json.loads(out.getvalue())["tasks"]}, {"codex_ro", "xiaolongbao"})
+        self.assertEqual({row["worker"] for row in json.loads(out.getvalue())["tasks"]}, {"codex_ro", "gemini_pi"})
 
     def test_selection_validates_cwd_mode_model_effort_and_rejects_duplicate_scope(self):
         with tempfile.TemporaryDirectory() as directory:

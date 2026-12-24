@@ -18,3 +18,4 @@ reports/
 !/docs/assets/members/*.svg
 !/docs/vendor/
 !/docs/vendor/mermaid.min.js
+state/swift-module-cache/

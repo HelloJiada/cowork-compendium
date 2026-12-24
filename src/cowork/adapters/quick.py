@@ -1,4 +1,4 @@
-"""Xiaohanbao (AWS Quick silent CLI) protocol adapter."""
+"""AWS Quick (quick protocol) CLI adapter."""
 
 from __future__ import annotations
 

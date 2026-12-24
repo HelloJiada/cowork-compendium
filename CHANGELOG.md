@@ -11,8 +11,12 @@
   - 支持折纸飞机曲线派单飞行与完成返航动画、实时状态气泡、展开式 9 成员团队总览卡、单成员详情卡（官方余额/窗口额度、缓存命中率、净输入、24h Tokens 柱状图与 K/M/B 计数及多日冷却 `XdYh` 格式化）。
 - **实时 Web SSE 控制台 (`src/cowork/dashboard.py`, `src/cowork/dashboard.html`)**：
   - 零构建单文件 HTML + SSE 推送，支持明暗双主题；实时展示派单流、9 成员健康状态、交付首过率、综合缓存命中率、今日 Token 消耗与日志尾流，并提供一键 `Terminal 接管`。
+- **交互式 CLI 发现与首次初始化 (`manage.py init`)**：
+  - 支持自动扫描本机已安装 CLI 与推荐跨家族组合，交互勾选加入团队的成员并指定默认 PM；未选中或未安装的成员自动从桌面胶囊 HUD、Web 控制台与 `doctor` 检查中隐藏（支持 `--dry-run` 与非交互 `--members` / `--pm` 参数）。
 - **9 CLI + 2 Web 可插拔适配层 (`src/cowork/adapters/`)**：
-  - 在原有 5 个 CLI 成员基础上新增 **AWS Quick (`aws-quick`)**、**Grok (`grok`)**、**Doubao (`doubao`)** 与 **CodeBuddy (`codebuddy`)**（共 9 个 CLI 成员 + 2 个可选 Web 媒体渠道 `google_flow` / `chatgpt_web`），统一 `WorkerAdapter` 协议与跨家族只读复核门禁。
+  - 统一 9 个标准 CLI 成员 ID（`antigravity`、`claude`、`codex`、`deepseek`、`doubao`、`codebuddy`、`aws_quick`、`grok`、`gemini_pi`）及 2 个可选 Web 媒体渠道（`google_flow` / `chatgpt_web`），统一 `WorkerAdapter` 协议与跨家族只读复核门禁。
+- **公开仓自动化脱敏强门禁 (`tools/audit_public_repo.py`)**：
+  - 新增自动化脱敏与合规审计脚本，提交或发版前自动拦截私域路径、个人凭据、拼音残留 ID、旧仓库归属与死链接回退。
 - **官方额度探针、跨会话自动冷却与高峰避让窗口 (`provider_quota.py`, `quota.py`)**：
   - 支持主流 CLI / API 官方额度与余额探针；任意会话撞到 `429 / usage limit` 时自动写入共享冷却文件，阻止其他会话继续盲派。
   - 新增 `avoid_windows` 配置，支持工作日高峰时段软降权（仍可按需显式派单）。
@@ -28,7 +32,10 @@
   - **Phase 2**：移除脆弱的旧版交互式 Terminal 自动键入与屏幕抓取引擎（`terminal.py` 精简至 133 行），全面统一到原生非交互流 + 显式前置 `resume` 接管。
   - **Phase 3**：清理 `reviews.py`、`dispatch.py`、`pill/manager.py` 重复逻辑与死函数。
   - **Phase 4**：移除 1,253 行 SQLite 镜像 (`store.py`)，在 `budget.py` 中以线程安全的 `(inode, mtime_ns, size)` + `pre_stat == post_stat` 进程内缓存直读 JSONL 账本。
-- **可移植测试夹具**：`tools/restart_cowork_http_mcp.sh` 支持 `COWORK_MCP_PYTHON` 覆盖（生产 MCP 服务默认使用 `tools/.venv/bin/python` 保证依赖隔离，单测中自动注入当前 `sys.executable`），全新克隆无需预装 `tools/.venv` 即可直接跑通全部 **476 项** 单元与集成测试。
+- **成员 ID 全面专业化与资源路径治理**：
+  - 将历史内部拼音代号统一专业化为 `gemini_pi`（Gemini Pi）与 `aws_quick`（AWS Quick），贯穿配置、适配器、门禁、HUD、文档与技能说明。
+  - 移除重复的 `tools/vendor/mermaid.min.js`，统一保留 `docs/vendor/mermaid.min.js` 并修复 GitHub Pages 离线/在线图谱资源加载路径。
+- **可移植测试夹具**：`tools/restart_cowork_http_mcp.sh` 支持 `COWORK_MCP_PYTHON` 覆盖（生产 MCP 服务默认使用 `tools/.venv/bin/python` 保证依赖隔离，单测中自动注入当前 `sys.executable`），全新克隆无需预装 `tools/.venv` 即可直接跑通全部 **495 项** 单元与集成测试（含脱敏门禁与 Swift 6 编译校验）。
 
 ---
 

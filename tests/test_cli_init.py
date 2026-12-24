@@ -29,7 +29,7 @@ class InitAutoDiscoverTests(unittest.TestCase):
             entry.pop("paused", None)
             entry.pop("paused_reason", None)
             entry.pop("hidden", None)
-        base["pm"] = "xiaolongbao"
+        base["pm"] = "gemini_pi"
         self.team_path.write_text(json.dumps(base, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def test_config_rejects_hidden_without_paused(self) -> None:

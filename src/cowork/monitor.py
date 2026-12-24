@@ -545,8 +545,8 @@ def summarize_stream_line(protocol: str, line: str) -> tuple[str | None, str | N
         proto = protocol.strip().lower()
         aliases = {
             "ds": "deepseek", "deepseek_ro": "deepseek", "deepseek_rw": "deepseek",
-            "xiaolongbao": "pi", "antigravity": "agy",
-            "xiaohanbao": "quick",
+            "gemini_pi": "pi", "antigravity": "agy",
+            "aws_quick": "quick",
             "grok": "grok", "grok_ro": "grok", "grok_rw": "grok",
             "doubao": "doubao", "doubao_ro": "doubao", "doubao_rw": "doubao",
             "codebuddy": "codebuddy", "codebuddy_ro": "codebuddy", "codebuddy_rw": "codebuddy",

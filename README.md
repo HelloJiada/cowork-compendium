@@ -6,9 +6,9 @@
 
 [![Version](https://img.shields.io/badge/version-3.0.0-10b981?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3b82f6?style=flat-square)](pyproject.toml)
-[![macOS HUD](https://img.shields.io/badge/macOS_HUD-Swift_6_Native-000000?style=flat-square&logo=swift&logoColor=white)](#native-macos-桌面胶囊-hud)
+[![macOS HUD](https://img.shields.io/badge/macOS_HUD-Swift_6_Native-000000?style=flat-square&logo=swift&logoColor=white)](#视觉画廊)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%2F_stdio-8b5cf6?style=flat-square)](#快速开始)
-[![Tests](https://img.shields.io/badge/tests-488_passed-22c55e?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/tests-495_passed-22c55e?style=flat-square)](tests/)
 [![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
 
 [简体中文](README.md) · [English](README.en.md) · [版本日志](CHANGELOG.md) · [互动团队图谱](docs/index.html) · [常见问题](FAQ.md)
@@ -46,7 +46,7 @@
 
 > **完整 1080p 演示视频（23.5s · 含原生胶囊 / Web SSE 控制台 / 互动图谱 / CLI 门禁）**：
 > - 直接查看仓库视频文件：[`docs/assets/showcase/demo-v3.mp4`](docs/assets/showcase/demo-v3.mp4)
-> - 或前往 **[GitHub Release v3.0.0](https://github.com/HelloJiada/cowork-compendium/releases/tag/v3.0.0)** 在线播放高清成片
+> - 或前往 **[GitHub Release v3.0.0](https://github.com/stilljade/cowork-compendium/releases/tag/v3.0.0)** 在线播放高清成片
 
 </div>
 
@@ -102,14 +102,15 @@
 
 ### 1. 环境要求
 
-- **Python 3.10+**（核心 CLI、门禁、账本、路由、测试与 Web 控制台仅依赖标准库；如需 MCP Streamable HTTP 桥接可创建可选虚拟环境 `tools/.venv`）
-- **macOS 14+ & Swift 6 (`swiftc`)**（仅运行原生桌面胶囊 HUD 时需要）
-- 按需安装你实际使用的成员 CLI（首次运行 `python3 -B manage.py init` 自动扫描本机已有 CLI + 推荐清单，由你交互挑选加入团队的成员与默认 PM，未加入/未安装的 CLI 自动从 HUD 与控制台隐藏）
+- **Python 3.10+**：核心 CLI、门禁、账本、路由与单元测试**仅依赖 Python 标准库**，无需额外安装第三方包即可运行。
+- **可选 `[mcp]` 依赖（启用 Web 控制台与桌面胶囊必需）**：**实时 Web SSE 控制台与 macOS 桌面胶囊均通过本机 HTTP MCP 服务（`127.0.0.1:8765`）通信**。启用前需安装可选 `[mcp]` 依赖（例如创建隔离环境 `tools/.venv` 安装 `.[mcp]`），并先执行 `bash tools/restart_cowork_http_mcp.sh` 启动服务，再用 `python3 -B manage.py ui --open` 打开控制台或 `python3 -B manage.py pill start` 启动胶囊。
+- **macOS 14+ & Swift 6 (`swiftc`)**：仅运行原生桌面胶囊 HUD 时需要。
+- **按需安装成员 CLI**：首次运行 `python3 -B manage.py init` 自动扫描本机已有 CLI 与推荐跨家族清单，由你交互挑选加入团队的成员与默认 PM；未加入/未安装的 CLI 自动从 HUD 与控制台隐藏。
 
 ### 2. 一分钟上手
 
 ```bash
-git clone https://github.com/HelloJiada/cowork-compendium.git
+git clone https://github.com/stilljade/cowork-compendium.git
 cd cowork-compendium
 
 # 1. 首次交互初始化：扫描本机已有 CLI & 推荐跨家族清单 → 选出加入团队的成员 → 指派默认 PM
@@ -126,20 +127,32 @@ python3 -B manage.py check --json
 # 3. 查看当前实时 PM、团队成员可用性、冷却与路由推荐
 python3 -B manage.py status --json
 
-# 4. 启动实时 Web SSE 控制台（自动绑定本机回环地址）
-python3 -B manage.py ui
+# 4. 安装可选 [mcp] 依赖并启动本机 HTTP MCP 服务（127.0.0.1:8765，供 Web 控制台与胶囊通信）
+python3 -m venv tools/.venv
+tools/.venv/bin/pip install -e ".[mcp]"
+bash tools/restart_cowork_http_mcp.sh
 
-# 5. 启动原生 macOS 顶部悬浮胶囊 HUD（自动编译并连接本机中台）
+# 5. 打开实时 Web SSE 控制台（在浏览器打开 http://127.0.0.1:8765/dashboard）
+python3 -B manage.py ui --open
+
+# 6. 启动原生 macOS 顶部悬浮胶囊 HUD（自动编译并连接 127.0.0.1:8765）
 python3 -B manage.py pill start
 ```
 
 ### 3. 团队协作闭环命令
 
 ```bash
-# 建任务卡（仅生成 tasks/<task_id>/brief.md）
-python3 -B manage.py pm start --task-id feat-oauth-pkce \
+# 建任务卡（仅生成 tasks/<task_id>/brief.md；按需可用 pm export-thread 导出 thread.md）
+python3 -B manage.py pm start \
+  --task-id feat-oauth-pkce \
+  --task-kind code \
   --goal "实现 OAuth PKCE 令牌刷新与并发锁" \
-  --author antigravity --reviewer doubao --task-kind code
+  --scope "仅修改 src/auth/pkce.py 与 tests/test_pkce.py" \
+  --deliverable "PKCE 刷新实现、并发锁与单元测试" \
+  --verify "python3 -B manage.py check --json" \
+  --stop "不修改无关鉴权模块，不提交或推送远端" \
+  --author antigravity \
+  --reviewer doubao
 
 # 派单前角色与跨家族硬门禁
 python3 -B manage.py gate check-role --author antigravity --reviewer doubao
@@ -149,7 +162,15 @@ python3 -B manage.py monitor
 python3 -B manage.py resume --task-id feat-oauth-pkce
 
 # 交付前强验任务卡 + 作者日志 + 跨家族只读复核回执
-python3 -B manage.py gate check-delivery --task-id feat-oauth-pkce --attempt-id <attempt_id>
+python3 -B manage.py gate check-delivery \
+  --task-dir tasks/feat-oauth-pkce \
+  --author antigravity \
+  --reviewer doubao \
+  --author-log tasks/feat-oauth-pkce/author.log \
+  --review-file tasks/feat-oauth-pkce/review_doubao.md \
+  --task-kind code \
+  --task-id feat-oauth-pkce \
+  --attempt-id <attempt_id>
 
 # 按需重新生成离线互动图谱（docs/index.html）
 python3 -B tools/render_compendium_html.py --out docs/index.html
@@ -165,7 +186,7 @@ cowork-compendium/
 ├── config/
 │   ├── team.json                   # 9 CLI 成员 + 2 Web 媒体渠道、家族、模型档位、高峰避让窗口、路由与门禁策略（单一事实源）
 │   ├── guide.json                  # 团队协作指南与规则元数据
-│   └── deepseek_patches/           # DeepSeek 思考深度配置补丁
+│   └── deepseek_patches/           # 可选推理深度（reasoning effort）配置补丁
 ├── src/cowork/
 │   ├── cli.py / mcp_server.py      # 命令行 & MCP Streamable HTTP / stdio 桥接
 │   ├── dispatch.py / router.py     # 统一原生非交互派单、路由评分与按任务选模
@@ -174,18 +195,24 @@ cowork-compendium/
 │   ├── budget.py / sessions.py     # 线程安全 (inode, mtime_ns, size) 内存缓存账本 & 会话绑定
 │   ├── monitor.py / terminal.py    # 实时流事件摘要 & macOS Terminal 前置接管
 │   ├── dashboard.py / dashboard.html# 零构建实时 Web SSE 控制台
-│   ├── adapters/                   # 9 成员插件适配器（antigravity / claude / codex / deepseek / doubao / codebuddy / quick / grok / pi）
+│   ├── adapters/                   # 9 成员插件适配器（antigravity / claude / codex / deepseek / doubao / codebuddy / aws_quick / grok / gemini_pi）
 │   └── pill/
 │       ├── CoWorkPill.swift        # 原生 Swift 6 + SwiftUI 顶部悬浮胶囊（折纸飞机 / 气泡 / 详情卡 / 24h 图表）
 │       ├── manager.py              # 胶囊指纹构建、启停与开机自启管理
 │       └── assets/                 # 胶囊成员标识图标素材
 ├── docs/
 │   ├── index.html                  # 可离线打开的互动团队图谱
+│   ├── vendor/
+│   │   └── mermaid.min.js          # 本地离线 Mermaid 渲染脚本（唯一保留副本）
 │   └── assets/
 │       ├── members/                # 9 枚极简几何单色线描 SVG
 │       └── showcase/               # v3.0 高清截图、动态 GIF 与 1080p 演示视频
-├── tools/                          # MCP 重启脚本、图谱渲染器、Skill 同步工具
-├── tests/                          # 476 项单元与集成测试（含 Swift 6 编译检查）
+├── tools/
+│   ├── restart_cowork_http_mcp.sh  # 本机 HTTP MCP 服务启停脚本
+│   ├── render_compendium_html.py   # 互动团队图谱生成器
+│   ├── sync_code_first_skill.py    # 团队路由区块自动同步工具
+│   └── audit_public_repo.py        # 公开仓库自动化脱敏强门禁脚本
+├── tests/                          # 495 项单元与集成测试（含脱敏门禁与 Swift 6 编译校验）
 └── *.template.md / FAQ.md          # 可直接复用的 SOP / 团队档案 / 任务留痕模板
 ```
 

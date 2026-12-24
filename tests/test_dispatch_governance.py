@@ -29,7 +29,7 @@ class DispatchGovernanceTests(unittest.TestCase):
 
     def test_missing_profile_is_rejected_before_adaptive_routing(self):
         self.assertFalse(hasattr(dispatch, "_adaptive_effort"))
-        for member in ("codex_ro", "codex_rw", "claude_adb", "xiaolongbao", "deepseek_rw", "deepseek_ro", "deepseek"):
+        for member in ("codex_ro", "codex_rw", "claude_adb", "gemini_pi", "deepseek_rw", "deepseek_ro", "deepseek"):
             canonical = config.resolve_member_id(member, self.team)
             profiles = self.team["members"][canonical]["cli"]["task_profiles"]
             for profile in (None, "", "  ", "unknown"):

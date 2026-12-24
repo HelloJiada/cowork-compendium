@@ -40,8 +40,10 @@ class DshModeConfigAndCommandTests(unittest.TestCase):
         self.assertEqual(cli["write_task_kinds"], ["code", "script"])
         self.assertEqual(config.resolve_member_id("deepseek_ro"), "deepseek")
         self.assertEqual(config.resolve_member_id("deepseek_rw"), "deepseek")
-        self.assertIn("read-only", team["members"]["deepseek"]["channel"])
-        self.assertIn("workspace-write", team["members"]["deepseek"]["channel"])
+        self.assertEqual(
+            team["members"]["deepseek"]["channel"],
+            "deepseek CLI (DeepSeek adapter)",
+        )
 
     def test_build_command_defaults_read_only_and_never_adds_directory(self) -> None:
         default_cmd, default_meta = dispatch.build_deepseek_command("/fake/ds", task_kind="code", task_profile="development")
@@ -91,7 +93,7 @@ class DshHeadlessSessionTests(unittest.TestCase):
         if worker == "deepseek":
             return dispatch.dispatch_deepseek("检查", **options)
         if worker == "deepseek_rw":
-            options.update(task_kind="code", task_profile="development", reviewer="xiaolongbao")
+            options.update(task_kind="code", task_profile="development", reviewer="gemini_pi")
         return dispatch.dispatch_cli(worker, "检查", **options)
 
     def test_both_entry_points_and_permissions_resume_then_replace_across_mains(self):

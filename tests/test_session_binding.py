@@ -85,10 +85,10 @@ class SessionIdentityTests(unittest.TestCase):
     def test_pi_and_agy_session_command_shapes(self):
         cid = "44444444-4444-4444-8444-444444444444"
         cmd, _ = dispatch.build_cli_command(
-            "xiaolongbao", "prompt", "/fake/xiaolongbao", task_kind="research", task_profile="research",
+            "gemini_pi", "prompt", "/fake/gemini_pi", task_kind="research", task_profile="research",
             session={"protocol": "pi", "new_session_id": cid},
         )
-        self.assertEqual(cmd[0], "/fake/xiaolongbao")
+        self.assertEqual(cmd[0], "/fake/gemini_pi")
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
         self.assertIn("--mode", cmd)
         self.assertIn("json", cmd)
@@ -97,7 +97,7 @@ class SessionIdentityTests(unittest.TestCase):
         self.assertEqual(cmd[-1], "prompt")
 
         cmd, _ = dispatch.build_cli_command(
-            "xiaolongbao", "prompt", "/fake/xiaolongbao", task_kind="planning", task_profile="requirements",
+            "gemini_pi", "prompt", "/fake/gemini_pi", task_kind="planning", task_profile="requirements",
             session={"protocol": "pi", "resume_session_id": cid},
         )
         self.assertEqual(cmd[cmd.index("--thinking") + 1], "medium")
@@ -120,11 +120,11 @@ class SessionIdentityTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--conversation") + 1], cid)
         self.assertEqual(cmd[-2:], ["--conversation", cid])
 
-    def test_xiaolongbao_no_min_timeout_and_process_group_cleanup(self):
+    def test_gemini_pi_no_min_timeout_and_process_group_cleanup(self):
         specs = dispatch._cli_specs()
-        self.assertEqual(dispatch._effective_timeout_sec(specs["xiaolongbao"], 300), 300)
-        self.assertEqual(dispatch._effective_timeout_sec(specs["xiaolongbao"], 700), 700)
-        self.assertIsNone(dispatch._effective_timeout_sec(specs["xiaolongbao"], None))
+        self.assertEqual(dispatch._effective_timeout_sec(specs["gemini_pi"], 300), 300)
+        self.assertEqual(dispatch._effective_timeout_sec(specs["gemini_pi"], 700), 700)
+        self.assertIsNone(dispatch._effective_timeout_sec(specs["gemini_pi"], None))
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "child.pid"
             command = ["/bin/sh", "-c", f"sleep 30 & echo $! > {pid_file}; wait"]
@@ -137,13 +137,15 @@ class SessionIdentityTests(unittest.TestCase):
             deadline = time.time() + 3
             alive = True
             while time.time() < deadline:
-                probe = subprocess.run(
-                    ["ps", "-p", str(child_pid), "-o", "stat="],
-                    capture_output=True,
-                    text=True,
-                )
-                state = probe.stdout.strip()
-                alive = bool(state) and not state.startswith("Z")
+                try:
+                    os.kill(child_pid, 0)
+                    alive = True
+                except ProcessLookupError:
+                    alive = False
+                except PermissionError:
+                    alive = True
+                except OSError:
+                    alive = False
                 if not alive:
                     break
                 time.sleep(0.1)
@@ -253,7 +255,7 @@ class BoundDispatchTests(unittest.TestCase):
         sid = self._pi_fixture_session_id(cmd)
         message = {
             "role": "assistant",
-            "content": [{"type": "text", "text": "xiaolongbao says hi"}],
+            "content": [{"type": "text", "text": "gemini_pi says hi"}],
             "usage": {"input": 12, "output": 3, "cacheRead": 2, "cacheWrite": 0, "totalTokens": 17},
             "stopReason": "stop",
         }
@@ -266,29 +268,29 @@ class BoundDispatchTests(unittest.TestCase):
 
     def test_pi_binding_reuses_session_id_and_routes_thinking(self):
         with patch.object(Path, "home", return_value=self.project), \
-             patch.object(dispatch, "resolve_bin", return_value="/fake/xiaolongbao"), \
+             patch.object(dispatch, "resolve_bin", return_value="/fake/gemini_pi"), \
              patch.object(dispatch.subprocess, "run", side_effect=self._pi_run) as run:
             first = dispatch.dispatch_cli(
-                "xiaolongbao", "first", cwd=str(self.project), reviewer="deepseek",
+                "gemini_pi", "first", cwd=str(self.project), reviewer="deepseek",
                 task_kind="research", task_profile="research", task_id="task-pi-1",
                 main_cli="deepseek", main_session_id="pi-main-1", terminal=False,
             )
             mismatch = dispatch.dispatch_cli(
-                "xiaolongbao", "changed effort", cwd=str(self.project), reviewer="deepseek",
+                "gemini_pi", "changed effort", cwd=str(self.project), reviewer="deepseek",
                 task_kind="planning", task_profile="requirements", effort="low", task_id="task-pi-1",
                 main_cli="deepseek", main_session_id="pi-main-1", terminal=False,
             )
             second = dispatch.dispatch_cli(
-                "xiaolongbao", "second", cwd=str(self.project), reviewer="deepseek",
+                "gemini_pi", "second", cwd=str(self.project), reviewer="deepseek",
                 task_kind="research", task_profile="research", task_id="task-pi-1",
                 main_cli="deepseek", main_session_id="pi-main-1", terminal=False,
             )
         first_cmd = run.call_args_list[0].args[0]
         second_cmd = run.call_args_list[1].args[0]
         session_id = first_cmd[first_cmd.index("--session-id") + 1]
-        self.assertIn("xiaolongbao says hi", first)
+        self.assertIn("gemini_pi says hi", first)
         self.assertIn(f"[session_id: {session_id}]", first)
-        self.assertIn("xiaolongbao says hi", second)
+        self.assertIn("gemini_pi says hi", second)
         self.assertIn(f"[session_id: {session_id}]", second)
         self.assertEqual(first_cmd[first_cmd.index("--thinking") + 1], "medium")
         self.assertIn("禁止手动指定 model / effort", mismatch)
@@ -322,9 +324,10 @@ class BoundDispatchTests(unittest.TestCase):
             return Mock(returncode=0, stdout=stdout, stderr="")
 
         with patch.object(Path, "home", return_value=self.project), \
+             patch.object(dispatch, "resolve_bin", return_value="/fake/gemini_pi"), \
              patch.object(dispatch, "_run_command", side_effect=fake_run):
             first = dispatch.dispatch_cli(
-                "xiaolongbao", "first", cwd=str(self.project), reviewer="deepseek",
+                "gemini_pi", "first", cwd=str(self.project), reviewer="deepseek",
                 task_kind="planning", task_profile="requirements", task_id="task-pi-timeout",
                 main_cli="deepseek", main_session_id="pi-timeout-1",
                 timeout_sec=700, terminal=False,
@@ -338,7 +341,7 @@ class BoundDispatchTests(unittest.TestCase):
             self.assertIn("timeout", binding["last_error"])
             self.assertEqual(binding["turns"], 0)
             second = dispatch.dispatch_cli(
-                "xiaolongbao", "second", cwd=str(self.project), reviewer="deepseek",
+                "gemini_pi", "second", cwd=str(self.project), reviewer="deepseek",
                 task_kind="planning", task_profile="requirements", task_id="task-pi-timeout",
                 main_cli="deepseek", main_session_id="pi-timeout-1",
                 timeout_sec=700, terminal=False,
@@ -628,7 +631,7 @@ class BoundDispatchTests(unittest.TestCase):
         specs = dispatch._cli_specs()
         self.assertEqual(sessions.protocol_for(specs["codex_ro"]), "codex")
         self.assertEqual(sessions.protocol_for(specs["claude"]), "claude")
-        self.assertEqual(sessions.protocol_for(specs["xiaolongbao"]), "pi")
+        self.assertEqual(sessions.protocol_for(specs["gemini_pi"]), "pi")
         self.assertEqual(sessions.protocol_for(specs["antigravity"]), "agy")
         self.assertIsNone(sessions.protocol_for({"cli_cfg": {}}))
 

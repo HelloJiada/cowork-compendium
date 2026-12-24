@@ -1,14 +1,14 @@
 {
   "schema_version": 2,
-  "pm": "xiaolongbao",
+  "pm": "gemini_pi",
   "pm_by_main_cli": {
     "claude": "claude",
     "codex": "codex",
     "chatgpt": "codex",
     "agy": "antigravity",
     "antigravity": "antigravity",
-    "gemini.app": "xiaolongbao",
-    "pi": "xiaolongbao",
+    "gemini.app": "gemini_pi",
+    "pi": "gemini_pi",
     "deepseek": "deepseek",
     "ds": "deepseek",
     "grok": "grok",
@@ -19,8 +19,8 @@
     "require_visible_terminal": false,
     "headless_allowed_members": [],
     "pm_direct_author_by_main_cli": {
-      "gemini.app": "xiaolongbao",
-      "pi": "xiaolongbao",
+      "gemini.app": "gemini_pi",
+      "pi": "gemini_pi",
       "agy": "antigravity",
       "antigravity": "antigravity"
     },
@@ -57,7 +57,7 @@
     ]
   },
   "review_candidates": [
-    "xiaohanbao",
+    "aws_quick",
     "doubao",
     "grok",
     "codebuddy",
@@ -71,49 +71,49 @@
       "local_script"
     ],
     "research": [
-      "xiaolongbao",
-      "xiaohanbao",
+      "gemini_pi",
+      "aws_quick",
       "doubao_ro",
       "grok_ro",
       "codebuddy_ro",
       "deepseek_ro"
     ],
     "planning": [
-      "xiaolongbao",
-      "xiaohanbao",
+      "gemini_pi",
+      "aws_quick",
       "doubao_ro",
       "grok_ro",
       "deepseek_ro"
     ],
     "writing": [
-      "xiaolongbao",
-      "xiaohanbao",
+      "gemini_pi",
+      "aws_quick",
       "doubao_ro",
       "grok_ro",
       "codebuddy_ro"
     ],
     "novel_writing": [
-      "xiaolongbao",
-      "xiaohanbao",
+      "gemini_pi",
+      "aws_quick",
       "doubao_ro",
       "grok_ro"
     ],
     "doc_review": [
-      "xiaohanbao",
+      "aws_quick",
       "doubao_ro",
       "grok_ro",
       "deepseek_ro",
       "codex_ro"
     ],
     "second_opinion": [
-      "xiaohanbao",
+      "aws_quick",
       "doubao_ro",
       "grok_ro",
       "deepseek_ro",
       "codex_ro"
     ],
     "code": [
-      "xiaolongbao",
+      "gemini_pi",
       "doubao_rw",
       "grok_rw",
       "deepseek_rw",
@@ -122,7 +122,7 @@
     "script": [
       "codebuddy_rw",
       "doubao_rw",
-      "xiaolongbao",
+      "gemini_pi",
       "grok_rw",
       "deepseek_rw"
     ],
@@ -137,7 +137,7 @@
   },
   "dispatch_prompts": {
     "member_prefixes": {
-      "xiaolongbao": "【执行约束】先读完任务卡/材料，优先在有限轮次内产出最小可交付结果（初稿/结论/文件），再做必要核验；只用 pack-context 切片与定向读取，禁止全仓扫描或反复整读大文件；不要自动重试超时/失败任务；如遇工具或网络错误，保留当前会话并明确回报阻塞。仅使用本地文件与 Shell 工具，禁止调用内置网页搜索或代码执行等原生工具。"
+      "gemini_pi": "【执行约束】先读完任务卡/材料，优先在有限轮次内产出最小可交付结果（初稿/结论/文件），再做必要核验；只用 pack-context 切片与定向读取，禁止全仓扫描或反复整读大文件；不要自动重试超时/失败任务；如遇工具或网络错误，保留当前会话并明确回报阻塞。仅使用本地文件与 Shell 工具，禁止调用内置网页搜索或代码执行等原生工具。"
     },
     "complex_task_prefix": {
       "enabled": true,
@@ -773,7 +773,7 @@
         "ds"
       ],
       "name": "DeepSeek",
-      "channel": "ds deepseek --profile headless --patch config/deepseek_patches/<level>.yml --permission-mode <read-only|workspace-write> --json -（dispatch_deepseek/start_deepseek_job 恒只读不提权；deepseek_ro 显式只读；deepseek_rw 仅 code/script 且过门禁后 workspace-write，不追加目录）",
+      "channel": "deepseek CLI (DeepSeek adapter)",
       "family": "deepseek",
       "avoid_windows": {
         "timezone": "Asia/Shanghai",
@@ -968,9 +968,9 @@
       "channel": "Google Flow",
       "family": "gemini"
     },
-    "xiaolongbao": {
+    "gemini_pi": {
       "name": "Gemini Pi",
-      "channel": "xiaolongbao CLI (Pi + pi-gemini-app，Gemini App 订阅额度)",
+      "channel": "gemini_pi CLI (Pi + pi-gemini-app，Gemini App 订阅额度)",
       "family": "gemini",
       "reviewer_families": [
         "gpt",
@@ -981,8 +981,8 @@
         "tencent"
       ],
       "cli": {
-        "executable": "xiaolongbao",
-        "default_path": "~/.local/bin/xiaolongbao",
+        "executable": "gemini_pi",
+        "default_path": "~/.local/bin/gemini_pi",
         "base_args": [],
         "dynamic_model": true,
         "dynamic_effort": true,
@@ -1161,12 +1161,12 @@
         "pi"
       ]
     },
-    "xiaohanbao": {
+    "aws_quick": {
       "name": "AWS Quick",
       "aliases": [
-        "aws-quick"
+        "quick"
       ],
-      "channel": "xiaohanbao CLI (ego-browser 静默驱动 AWS Quick 网页，Plus 试用额度)",
+      "channel": "aws-quick CLI (AWS Quick adapter)",
       "family": "aws_quick",
       "reviewer_families": [
         "gemini",
@@ -1177,8 +1177,8 @@
         "tencent"
       ],
       "cli": {
-        "executable": "xiaohanbao",
-        "default_path": "~/.local/bin/xiaohanbao",
+        "executable": "aws-quick",
+        "default_path": "~/.local/bin/aws-quick",
         "base_args": [],
         "dynamic_model": true,
         "dynamic_effort": true,

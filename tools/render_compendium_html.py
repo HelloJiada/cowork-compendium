@@ -33,7 +33,8 @@ BINDINGS_PATH = ROOT / 'state/sessions/bindings.json'
 QUOTA_PATH = ROOT / 'state/quota_cooldowns.json'
 DEFAULT_OUT = ROOT / 'reports/compendium-visualization.html'
 TEMPLATE = Path(__file__).with_name('compendium.html')
-ORDER = ('claude', 'codex', 'antigravity', 'xiaolongbao', 'deepseek', 'xiaohanbao', 'grok', 'doubao', 'codebuddy')
+MERMAID_SCRIPT = 'vendor/mermaid.min.js'
+ORDER = ('claude', 'codex', 'antigravity', 'gemini_pi', 'deepseek', 'aws_quick', 'grok', 'doubao', 'codebuddy')
 FAMILY = {
     'gpt': 'GPT', 'gemini': 'Gemini', 'deepseek': 'DeepSeek',
     'aws_quick': 'AWS Quick', 'grok': 'xAI Grok', 'doubao': 'Doubao', 'tencent': 'Tencent',
@@ -41,15 +42,15 @@ FAMILY = {
 ENTRY = {'claude': 'Claude Code', 'codex': 'Codex CLI', 'agy': 'AGY CLI',
          'antigravity': 'AGY CLI', 'pi': 'Pi CLI', 'gemini.app': 'Gemini.app',
          'chatgpt': 'ChatGPT', 'deepseek': 'DeepSeek', 'ds': 'DS',
-         'xiaohanbao': 'AWS Quick CLI', 'grok': 'Grok CLI',
+         'aws_quick': 'AWS Quick CLI', 'grok': 'Grok CLI',
          'doubao': 'Doubao CLI', 'codebuddy': 'CodeBuddy CLI'}
 LEVEL = {'minimal': '极低', 'low': '低', 'medium': '中等', 'high': '高',
          'xhigh': '很高', 'max': '最高', 'off': '关闭'}
 TASK = {spec.kind.value: spec.label for spec in TASK_SPECS.values()}
 ROLES = {'claude': '拆单、调度、验收与独立复核', 'codex': '代码实现、调试与复核',
-         'antigravity': '调研、备选实现与复核', 'xiaolongbao': '调研、规划、写作与开发',
+         'antigravity': '调研、备选实现与复核', 'gemini_pi': '调研、规划、写作与开发',
          'deepseek': '调研和复核只读；代码、脚本过门禁后可写工作区',
-         'xiaohanbao': '跨家族只读复核、规划分析与文档写作',
+         'aws_quick': '跨家族只读复核、规划分析与文档写作',
          'grok': '跨家族只读复核、联网快查与备选代码实现',
          'doubao': '跨家族只读复核、代码实现与轻量脚本',
          'codebuddy': '轻量代码修改、文档整理与多家族复核'}
@@ -206,7 +207,10 @@ def routing_view(cli):
 def command(mid, cli):
     executable = cli.get('executable', mid)
     if mid == 'deepseek':
-        return f'{executable} deepseek（备用 {cli["fallback_executable"]}）' if cli.get('fallback_executable') else executable
+        fallback = cli.get('fallback_executable')
+        if fallback and fallback != executable:
+            return f'{fallback}（备用 {executable}）'
+        return executable
     args = {'claude': ' -p', 'codex': ' exec', 'antigravity': ' --print'}.get(mid, '')
     return executable + args
 
@@ -574,7 +578,10 @@ def render_html(team: dict[str, Any], guide: dict[str, Any], bindings: dict[str,
     cards, panels = member_views(team, ids, pm, direct, current, total, cooldowns)
     folds = tools_view(team, ids, cooldowns) + mechanisms(team, owners, pm, direct, current, total, turns)
     folds += advanced(team, guide, ids, entry, pm, current, total, turns)
-    return Template(TEMPLATE.read_text(encoding='utf-8')).substitute(
+    template = TEMPLATE.read_text(encoding='utf-8')
+    if f'src="{MERMAID_SCRIPT}"' not in template:
+        raise ValueError(f'compendium template must reference {MERMAID_SCRIPT}')
+    return Template(template).substitute(
         generated=esc(generated or datetime.now().strftime('%Y-%m-%d %H:%M:%S')), cards=cards, panels=panels, folds=folds)
 
 

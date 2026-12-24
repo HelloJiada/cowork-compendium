@@ -86,7 +86,7 @@ def recommend_route(member: str, task_kind: str, explicit_effort: str | None = N
 
 @mcp.tool(annotations=_NON_DESTRUCTIVE)
 async def dispatch_cli(
-    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "xiaolongbao", "xiaohanbao", "grok_ro", "grok_rw"],
+    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "gemini_pi", "aws_quick", "grok_ro", "grok_rw"],
     prompt: str,
     cwd: str = _dispatch.DEFAULT_CWD,
     timeout_sec: int | None = None,
@@ -120,7 +120,7 @@ async def dispatch_cli(
     reasoning_insufficient: bool = False,
     same_hypothesis_failures: int = 0,
 ) -> str:
-    """[仅限短任务 <45s] 默认走原生非交互流（terminal=False，真只读沙箱 + 真实 usage 与 monitor 事件；需可见终端时显式 terminal=True）同步派单给本机白名单 CLI（含 claude/codex_ro/codex_rw/deepseek_ro/deepseek_rw/antigravity/xiaolongbao/xiaohanbao/grok_ro/grok_rw；支持 context_files/include_diff 自动 0-token 切片打包）。deepseek_ro 恒只读；deepseek_rw 仅 code/script 明确实施任务且通过真实 deepseek 身份、跨家族 reviewer、PM 与配额门禁后才用 workspace-write，且不追加目录。AWS Quick（quick）仅支持原生非交互流（terminal=False），通过远端 conversation_id 续接；attach_paths 仅 xiaohanbao 支持，单文件直传、目录自动过滤敏感文件并安全打包 .zip 静默上传。Grok（grok）固定 grok-3 / medium，grok_ro 恒只读沙箱，grok_rw 工作区可写沙箱，通过 --resume <session_id> 续接；严禁传 --reasoning-effort/--effort。长耗时或 medium/high 深度思考请改用 start_cli_job + read_job，避免触发客户端 60s 超时。传 main_cli + main_session_id 时按项目绑定并续接 worker 会话（codex/claude/pi/agy/quick/grok 原生 resume）；不设最短超时强抬，超时由调用方按需显式传 timeout_sec；fresh_session=true 显式新建会话，同一 task_id 严格续接，续接失败时保留原任务会话；新 task_id 默认新建。上下文 token 用于观测，压缩由支持该功能的 CLI 管理。Gemini Pi派单必须传 task_id。非 PM 成员可按 task_profile 选任务，difficulty 设深度、risk 设下限（low/medium/high/xhigh/max）；仅 Claude 可开启 long_context，自动最高 high，xhigh/max 请用户在主会话手选；same_hypothesis_failures=1 且 reasoning_insufficient=true 升一级，same_hypothesis_failures 达 2 阻断，不自动重试。"""
+    """[仅限短任务 <45s] 默认走原生非交互流（terminal=False，真只读沙箱 + 真实 usage 与 monitor 事件；需可见终端时显式 terminal=True）同步派单给本机白名单 CLI（含 claude/codex_ro/codex_rw/deepseek_ro/deepseek_rw/antigravity/gemini_pi/aws_quick/grok_ro/grok_rw；支持 context_files/include_diff 自动 0-token 切片打包）。deepseek_ro 恒只读；deepseek_rw 仅 code/script 明确实施任务且通过真实 deepseek 身份、跨家族 reviewer、PM 与配额门禁后才用 workspace-write，且不追加目录。AWS Quick（quick）仅支持原生非交互流（terminal=False），通过远端 conversation_id 续接；attach_paths 仅 aws_quick 支持，单文件直传、目录自动过滤敏感文件并安全打包 .zip 静默上传。Grok（grok）固定 grok-3 / medium，grok_ro 恒只读沙箱，grok_rw 工作区可写沙箱，通过 --resume <session_id> 续接；严禁传 --reasoning-effort/--effort。长耗时或 medium/high 深度思考请改用 start_cli_job + read_job，避免触发客户端 60s 超时。传 main_cli + main_session_id 时按项目绑定并续接 worker 会话（codex/claude/pi/agy/quick/grok 原生 resume）；不设最短超时强抬，超时由调用方按需显式传 timeout_sec；fresh_session=true 显式新建会话，同一 task_id 严格续接，续接失败时保留原任务会话；新 task_id 默认新建。上下文 token 用于观测，压缩由支持该功能的 CLI 管理。Gemini Pi派单必须传 task_id。非 PM 成员可按 task_profile 选任务，difficulty 设深度、risk 设下限（low/medium/high/xhigh/max）；仅 Claude 可开启 long_context，自动最高 high，xhigh/max 请用户在主会话手选；same_hypothesis_failures=1 且 reasoning_insufficient=true 升一级，same_hypothesis_failures 达 2 阻断，不自动重试。"""
     return await asyncio.to_thread(
         _dispatch.dispatch_cli,
         member,
@@ -158,7 +158,7 @@ async def dispatch_cli(
 
 @mcp.tool(annotations=_NON_DESTRUCTIVE)
 async def start_cli_job(
-    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "xiaolongbao", "xiaohanbao", "grok_ro", "grok_rw"],
+    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "gemini_pi", "aws_quick", "grok_ro", "grok_rw"],
     prompt: str,
     cwd: str = _dispatch.DEFAULT_CWD,
     timeout_sec: int | None = None,
@@ -191,7 +191,7 @@ async def start_cli_job(
     reasoning_insufficient: bool = False,
     same_hypothesis_failures: int = 0,
 ) -> dict:
-    """异步派单给本机白名单 CLI（含 claude/codex_rw/codex_ro/deepseek_ro/deepseek_rw/antigravity/xiaolongbao/xiaohanbao/grok_ro/grok_rw），默认走原生非交互流（terminal=False，真只读沙箱 + 真实 usage 与 monitor 事件；需可见终端时显式 terminal=True），支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 job_id。deepseek_ro 恒只读；deepseek_rw 仅 code/script 明确实施任务且通过真实 deepseek 身份、跨家族 reviewer、PM 与配额门禁后才用 workspace-write，且不追加目录。AWS Quick（quick）仅支持原生非交互流（terminal=False），通过远端 conversation_id 续接；attach_paths 仅 xiaohanbao 支持，单文件直传、目录自动过滤敏感文件并安全打包 .zip 静默上传。Grok（grok）固定 grok-3 / medium，grok_ro 恒只读沙箱，grok_rw 工作区可写沙箱，通过 --resume <session_id> 续接；严禁传 --reasoning-effort/--effort。传 main_cli + main_session_id 时按项目绑定并续接 worker 会话；fresh_session=true 显式新建会话，同一 task_id 严格续接，续接失败时保留原任务会话；新 task_id 默认新建。上下文 token 用于观测，压缩由支持该功能的 CLI 管理。Gemini Pi派单必须传 task_id。非 PM 成员可按 task_profile 选任务，difficulty 设深度、risk 设下限（low/medium/high/xhigh/max）；仅 Claude 可开启 long_context，自动最高 high，xhigh/max 请用户在主会话手选；same_hypothesis_failures=1 且 reasoning_insufficient=true 升一级，same_hypothesis_failures 达 2 阻断，不自动重试。"""
+    """异步派单给本机白名单 CLI（含 claude/codex_rw/codex_ro/deepseek_ro/deepseek_rw/antigravity/gemini_pi/aws_quick/grok_ro/grok_rw），默认走原生非交互流（terminal=False，真只读沙箱 + 真实 usage 与 monitor 事件；需可见终端时显式 terminal=True），支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 job_id。deepseek_ro 恒只读；deepseek_rw 仅 code/script 明确实施任务且通过真实 deepseek 身份、跨家族 reviewer、PM 与配额门禁后才用 workspace-write，且不追加目录。AWS Quick（quick）仅支持原生非交互流（terminal=False），通过远端 conversation_id 续接；attach_paths 仅 aws_quick 支持，单文件直传、目录自动过滤敏感文件并安全打包 .zip 静默上传。Grok（grok）固定 grok-3 / medium，grok_ro 恒只读沙箱，grok_rw 工作区可写沙箱，通过 --resume <session_id> 续接；严禁传 --reasoning-effort/--effort。传 main_cli + main_session_id 时按项目绑定并续接 worker 会话；fresh_session=true 显式新建会话，同一 task_id 严格续接，续接失败时保留原任务会话；新 task_id 默认新建。上下文 token 用于观测，压缩由支持该功能的 CLI 管理。Gemini Pi派单必须传 task_id。非 PM 成员可按 task_profile 选任务，difficulty 设深度、risk 设下限（low/medium/high/xhigh/max）；仅 Claude 可开启 long_context，自动最高 high，xhigh/max 请用户在主会话手选；same_hypothesis_failures=1 且 reasoning_insufficient=true 升一级，same_hypothesis_failures 达 2 阻断，不自动重试。"""
     return await asyncio.to_thread(
         _reviews.start_job,
         "cli",
@@ -254,7 +254,7 @@ async def start_deepseek_job(
     reasoning_insufficient: bool = False,
     same_hypothesis_failures: int = 0,
 ) -> dict:
-    """通过 ds deepseek 异步只读派单（始终 read-only，不提权；默认原生非交互流 terminal=False，真实 usage 与 monitor 事件；需可见终端时显式 terminal=True），支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 job_id。除 research 外须传原作者 author；需要显式可写实施请改用 start_cli_job 的 deepseek_rw（仅 code/script 且过门禁、不追加目录）。"""
+    """通过 deepseek CLI 异步只读派单（始终 read-only，不提权；默认原生非交互流 terminal=False，真实 usage 与 monitor 事件；需可见终端时显式 terminal=True），支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 job_id。除 research 外须传原作者 author；需要显式可写实施请改用 start_cli_job 的 deepseek_rw（仅 code/script 且过门禁、不追加目录）。"""
     return await asyncio.to_thread(
         _reviews.start_job,
         "deepseek",
@@ -360,7 +360,7 @@ async def dispatch_deepseek(
     reasoning_insufficient: bool = False,
     same_hypothesis_failures: int = 0,
 ) -> str:
-    """[仅限短任务 <45s] 同步通过 ds deepseek 只读派单（默认且始终 read-only，不提权；默认原生非交互流 terminal=False，真实 usage 与 monitor 事件；需可见终端时显式 terminal=True；支持 context_files/include_diff 自动 0-token 切片打包）。除 research 外须传原作者 author；需要显式可写实施请改用 dispatch_cli 的 deepseek_rw（仅 code/script 且过门禁、不追加目录）。high/max 深度思考或多文件审查请改用 start_deepseek_job + read_job，避免触发客户端 60s 超时。"""
+    """[仅限短任务 <45s] 同步通过 deepseek CLI 只读派单（默认且始终 read-only，不提权；默认原生非交互流 terminal=False，真实 usage 与 monitor 事件；需可见终端时显式 terminal=True；支持 context_files/include_diff 自动 0-token 切片打包）。除 research 外须传原作者 author；需要显式可写实施请改用 dispatch_cli 的 deepseek_rw（仅 code/script 且过门禁、不追加目录）。high/max 深度思考或多文件审查请改用 start_deepseek_job + read_job，避免触发客户端 60s 超时。"""
     return await asyncio.to_thread(
         _dispatch.dispatch_deepseek,
         task,

@@ -60,15 +60,15 @@ sys.exit(cli.main(['status', '--json']))
 
     def test_dst_alias_and_family(self):
         self.assertEqual(config.resolve_member_id("ds"), "deepseek")
-        self.assertEqual(gate.check_role("xiaolongbao", "ds")["reviewer"], "deepseek")
-        for author, reviewer in [("antigravity", "xiaolongbao"), ("ds", "deepseek")]:
+        self.assertEqual(gate.check_role("gemini_pi", "ds")["reviewer"], "deepseek")
+        for author, reviewer in [("antigravity", "gemini_pi"), ("ds", "deepseek")]:
             with self.assertRaises(ValueError):
                 gate.check_role(author, reviewer)
 
     def test_member_lists_and_alias_collisions(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "team.json"
-            for field, member in (("aliases", "deepseek"), ("reviewer_families", "xiaolongbao")):
+            for field, member in (("aliases", "deepseek"), ("reviewer_families", "gemini_pi")):
                 for value in (None, [], "ds", [" "], [1]):
                     with self.subTest(field=field, value=value):
                         team = config.load_team()
@@ -85,11 +85,11 @@ sys.exit(cli.main(['status', '--json']))
                         config.load_team(path)
 
     def test_gemini_reviewer_families(self):
-        self.assertTrue(gate.check_role("xiaolongbao", "codex_ro")["ok"])
+        self.assertTrue(gate.check_role("gemini_pi", "codex_ro")["ok"])
         team = config.load_team()
-        team["members"]["xiaolongbao"]["reviewer_families"] = ["gpt"]
+        team["members"]["gemini_pi"]["reviewer_families"] = ["gpt"]
         with self.assertRaisesRegex(ValueError, "reviewer family"):
-            gate.check_role("xiaolongbao", "deepseek", team=team)
+            gate.check_role("gemini_pi", "deepseek", team=team)
 
     def test_code_dispatch_local_only(self):
         self.assertTrue(gate.check_dispatch(task_kind="code", channel="local_cli")["ok"])

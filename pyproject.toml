@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "cowork-compendium"
 version = "3.0.0"
 description = "Code-First multi-agent collaboration kernel, gates, locks, and MCP dispatcher"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]

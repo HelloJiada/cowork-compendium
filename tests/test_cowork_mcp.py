@@ -110,7 +110,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_worker_budget_and_capabilities(self):
         team = config.load_team()
-        for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw', 'antigravity', 'xiaolongbao', 'xiaohanbao', 'grok_ro', 'grok_rw', 'deepseek'):
+        for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw', 'antigravity', 'gemini_pi', 'aws_quick', 'grok_ro', 'grok_rw', 'deepseek'):
             cli = team['members'][config.resolve_member_id(member, team)]['cli']
             def build(**kw):
                 if member == 'deepseek':

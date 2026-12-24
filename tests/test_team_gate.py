@@ -50,10 +50,10 @@ class TeamGateTests(unittest.TestCase):
                 team_gate.check_role(author, reviewer)
 
     def test_gemini_delivery_limits(self):
-        delivery = dict(self.delivery, author="xiaolongbao", reviewer="codex")
+        delivery = dict(self.delivery, author="gemini_pi", reviewer="codex")
         self.assertTrue(team_gate.check_delivery(**delivery, task_kind="writing")["ok"])
         team = team_gate.load_team()
-        team["members"]["xiaolongbao"]["reviewer_families"] = ["gpt"]
+        team["members"]["gemini_pi"]["reviewer_families"] = ["gpt"]
         with self.assertRaisesRegex(ValueError, "reviewer family"):
             team_gate.check_delivery(**dict(delivery, reviewer="deepseek"), task_kind="writing", team=team)
 
@@ -206,7 +206,7 @@ class TeamGateTests(unittest.TestCase):
         receipt = self.root / 'receipt.json'
         receipt.write_text(json.dumps({'task_id': self.root.name, 'frozen_file': str(self.root / 'author.log'), 'frozen_sha256': hashlib.sha256((self.root / 'author.log').read_bytes()).hexdigest(), 'evidence_file': str(self.root / 'review.md'), 'channel': 'chatgpt_web', 'author_family': 'gpt'}))
         args = ['check-delivery', '--author', 'codex', '--reviewer', 'deepseek', '--task-dir', str(self.root), '--author-log', str(self.root / 'author.log'), '--review-file', str(self.root / 'review.md'), '--task-kind', 'image', '--web-receipt', str(receipt)]
-        for platform, expected in ((None, 0), ('generic', 0), ('toutiao', 0), ('xiaohongshu', 0), ('invalid', 1)):
+        for platform, expected in ((None, 0), ('generic', 0), ('blog', 0), ('social', 0), ('invalid', 1)):
             with self.subTest(platform=platform):
                 with contextlib.redirect_stdout(io.StringIO()) as out:
                     code = gate_main(args + (['--platform', platform] if platform else []))
