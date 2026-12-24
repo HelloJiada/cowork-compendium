@@ -67,7 +67,7 @@ class GrokConfigAndGateTests(unittest.TestCase):
         )
         self.assertEqual(member["family"], "grok")
         self.assertEqual(
-            member["reviewer_families"], ["gemini", "gpt", "deepseek", "aws_quick"]
+            member["reviewer_families"], ["gemini", "gpt", "deepseek", "aws_quick", "doubao", "tencent"]
         )
         cli_cfg = member["cli"]
         self.assertEqual(cli_cfg["executable"], "grok")

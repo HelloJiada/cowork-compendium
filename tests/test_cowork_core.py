@@ -48,8 +48,10 @@ sys.exit(cli.main(['status', '--json']))
         raw = json.loads(config.TEAM_FILE.read_text(encoding="utf-8"))
         team = config.load_team(config.TEAM_FILE)
         self.assertEqual(team["schema_version"], 2)
-        self.assertEqual(team["pm"], raw["pm"])
-        self.assertIn(team["pm"], team["members"])
+        self.assertNotIn("pm", team)
+        self.assertNotIn("pm", raw)
+        self.assertEqual(team["pm_by_main_cli"]["antigravity"], "antigravity")
+        self.assertEqual(team["pm_by_main_cli"]["agy"], "agy_worker")
         self.assertEqual(team["pm_by_main_cli"]["deepseek"], "deepseek")
         self.assertIn("claude", team["members"])
         self.assertIn("deepseek", team["members"])
@@ -313,7 +315,7 @@ class DispatchGateIntegrationTests(unittest.TestCase):
             dispatch.subprocess, "run", return_value=completed
         ) as run_mock:
             for kind in ("research", "planning", "writing", "doc_review", "second_opinion"):
-                self.assertEqual(dispatch.dispatch_cli("antigravity", "text", reviewer="deepseek", task_kind=kind, task_profile="research", terminal=False), "ok")
+                self.assertEqual(dispatch.dispatch_cli("agy_ro", "text", reviewer="deepseek", task_kind=kind, task_profile="research", terminal=False), "ok")
         self.assertEqual(run_mock.call_count, 5)
 
     def test_dispatch_allows_valid_role_and_code_kind(self):
@@ -358,7 +360,7 @@ class DispatchGateIntegrationTests(unittest.TestCase):
                 self.assertEqual(run_mock.call_count, 2)
 
                 bad_channel = dispatch.dispatch_cli(
-                    "antigravity", "task", reviewer="deepseek", task_kind="code", task_profile="development",
+                    "agy_rw", "task", reviewer="deepseek", task_kind="code", task_profile="development",
                     fallback_reason="claude_sync_mcp_60s_timeout", fallback_evidence=str(ev),
                     channel_fallback_reason="not_a_valid_enum",
                     allow_self_cli=True,
@@ -370,7 +372,7 @@ class DispatchGateIntegrationTests(unittest.TestCase):
                     terminal=False,
                 )
                 auth_override_cli = dispatch.dispatch_cli(
-                    "antigravity", "task", reviewer="deepseek", task_kind="code", task_profile="development",
+                    "agy_rw", "task", reviewer="deepseek", task_kind="code", task_profile="development",
                     fallback_reason="auth_or_captcha", channel_fallback_reason="quota_exhausted",
                     terminal=False,
                 )
@@ -380,7 +382,7 @@ class DispatchGateIntegrationTests(unittest.TestCase):
                     terminal=False,
                 )
                 auth_in_channel = dispatch.dispatch_cli(
-                    "antigravity", "task", reviewer="deepseek", task_kind="code", task_profile="development",
+                    "agy_rw", "task", reviewer="deepseek", task_kind="code", task_profile="development",
                     fallback_reason="claude_sync_mcp_60s_timeout", fallback_evidence=str(ev),
                     channel_fallback_reason="auth_or_captcha",
                     allow_self_cli=True,

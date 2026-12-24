@@ -13,20 +13,20 @@
       "title": "分级调度与 PM 边界",
       "items": [
         "**开工路由（任何任务先做）**：先判单兵 vs 团队（判定标准见下）；团队态立即 `manage.py status --json` → `sessions claim --main-cli <cli> --session-id <id>` → 用 `manage.py pm start` 记录目标、边界、产物、验收与停止条件。确定性工作直接做。派单传同一 task_id，`manage.py pm board` 查进度和成本，返修用 `pm reject`，通过用 `gate check-delivery` 指定 attempt-id。",
-        "**视频/图像任务默认路由**：按 `config/team.json` 的 `channel_routing` 执行——`image` 首选 `chatgpt_web`（默认 `gpt-5-pro` / `medium`、`Fast` 关闭，复杂精修 `image_complex` 升 `high`，快速草图 `image_draft` 用 `gpt-5` / `low`，经 `tools/ego_chatgpt_web.py` 强制切档回读断言），`video` 首选 `google_flow`，均配跨家族只读复核；派单前用 `pack-context` 打包最小上下文。",
+        "**视频/图像任务默认路由**：按 `config/team.json` 的 `channel_routing` 执行——`image` 首选 `chatgpt_web`（默认 `gpt-5-pro` / `medium`、`Fast` 关闭，复杂精修 `image_complex` 升 `high`，快速草图 `image_draft` 用 `gpt-5` / `low`，经 `config.resolve_web_config` 解析模型与思考深度配置），`video` 首选 `google_flow`（默认 `veo-3-flash` / `medium`），均配跨家族只读复核；派单前用 `pack-context` 打包最小上下文。",
         "**单兵执行**：仅当同时满足「目标做法明确 + 确定性动作 + 低返工无对外影响」时允许。",
         "**团队执行（1 写 + 1 跨家族只读审）**：涉及定方向/做取舍、公域成稿/视觉/定价/策略、或跨文件复杂实现一律走团队。",
-        "**入口与 PM**：Claude Code → Claude；AGY CLI → Antigravity；Codex CLI → Codex；Gemini.app / Pi CLI → Gemini Pi；DeepSeek → DeepSeek；Grok CLI → Grok。默认 PM 取 `config/team.json` 的 `pm`（当前 `gemini_pi`），按 `pm_by_main_cli` 随主会话入口切换。凡登记在 `policies.pm_direct_author_by_main_cli` 中的主会话入口（当前含 Gemini.app / Pi 入口的 Gemini Pi，以及 AGY / Antigravity 入口的 Antigravity）可直接在主会话兼任主写，禁止另起同 CLI 自调，且必须由跨家族成员独立只读复核。其他未登记入口的 PM 确需兜底接手时，须先根据派单日志核验失败/不可用事实、走门禁兜底证据，并经独立跨家族只读审。"
+        "**入口与 PM**：Claude Code → Claude；Antigravity Desktop → Antigravity；AGY CLI → AGY（`agy_worker`）；Codex CLI → Codex；Gemini.app / Pi CLI → Gemini Pi；DeepSeek → DeepSeek；Grok CLI → Grok；Doubao CLI → Doubao；CodeBuddy CLI → CodeBuddy。实时 PM 完全由当前主会话入口（`sessions claim` / `COWORK_ACTIVE_PM`）按 `pm_by_main_cli` 动态确定，无静态默认 PM 兜底。`policies.pm_direct_author_by_main_cli` 默认为空（`{}`），PM 严格不直接主写，禁止另起同 CLI 自调；仅当找不到任何可用执行成员时，才允许根据派单日志核验失败/不可用事实、凭 `fallback_reason` 与 `fallback_evidence` 过门禁紧急兜底，且必须经独立跨家族只读复核。"
       ]
     },
     {
       "id": "gates",
       "title": "代码化硬门禁（执行前必过）",
       "items": [
-        "**跨家族制衡与运行时 PM 真源**：`manage.py gate check-role --author <A> --reviewer <B> [--pm <PM>]`（同家族严禁互审，如 `claude` 与 `codex` 同属 `gpt`，`antigravity` 与 `gemini_pi` 同属 `gemini`；按主会话入口映射 `pm_by_main_cli` 确定 PM，未匹配时回退至 `team.json` 默认值；除 `policies.pm_direct_author_by_main_cli` 显式授权的主会话直接主写入口外，其他 PM 临时主写时**严禁修改 `pm_cannot_author: true`**，须凭授权文件通过 `--fallback-reason` 与 `--fallback-evidence` 过门禁）。",
+        "**跨家族制衡与运行时 PM 真源**：`manage.py gate check-role --author <A> --reviewer <B> [--pm <PM>]`（同家族严禁互审，如 `claude` 与 `codex` 同属 `gpt`，`antigravity`、`agy_worker` 与 `gemini_pi` 同属 `gemini`；按主会话入口映射 `pm_by_main_cli` 或 `COWORK_ACTIVE_PM` 动态确定 PM，无静态默认兜底；除 `policies.pm_direct_author_by_main_cli` 显式授权的主会话直接主写入口外，PM 临时兜底主写时**严禁修改 `pm_cannot_author: true`**，须凭授权文件通过 `--fallback-reason` 与 `--fallback-evidence` 过门禁）。",
         "**派单默认强制（风险分级 + 省额度防护）**：`dispatch_cli` / `dispatch_deepseek` 必须显式传入 `task_kind`；写入/主写成员执行非 `research` 类任务时默认必须指定跨家族 `reviewer`，`dispatch_deepseek` 和 `start_deepseek_job` 执行非 `research` 任务时必须传原作者 `author`。`dispatch_deepseek` / `start_deepseek_job` 恒只读不提权；显式 DeepSeek 通道 `deepseek_ro` 恒只读，`deepseek_rw` 仅 `code` / `script` 且通过真实 `deepseek` 身份、跨家族 `reviewer`、PM 与配额门禁后才用 `workspace-write`，不追加目录。默认禁止 PM 通过 CLI 子进程自调（`block_pm_self_cli_dispatch: true`，防同池双扣；当前会话主写直接走 `check-role` 授权）；同步派单输出超过 `dispatch_limits.max_return_chars`（默认 1500 字）自动落盘到 `state/logs/` 并仅返回精简摘要。",
         "**诚实红绿灯与零跳过**：`manage.py check` 自动切入项目 `.venv` 执行全量单测（含 MCP 层），任何 `skipped > 0` 或测试失败一律判红（退出码非 0）；`manage.py doctor` 检查当前配置启用的核心本地 CLI、网页渠道依赖与 DeepSeek 补丁，任一缺失即判红，红灯状态下阻断交付。",
-        "**执行与审核（含低额度节约原则）**：确定性工作直接用本地脚本；开工先看 `manage.py status --json` 的 `low_quota_members`（对低额度成员按需节约，优先留给必要跨家族复核或关键任务）。执行优先 Gemini Pi、AWS Quick、Doubao、CodeBuddy 或已授权直接接手的 PM 主会话；跨家族只读复核优先选用 `live_review_candidates` 中非低额度跨家族成员（如 `aws_quick` / `doubao` / `codebuddy`），必要时再调用 `codex_ro` / `deepseek_ro`，严禁同家族互审（如 `gemini_pi` 与 `antigravity` 同属 `gemini` 严禁互审）。审核候选以 `config/team.json` 的 `review_candidates` 为准，成员不排名。**`pack-context` 默认闭环**：派单给本地 CLI 时默认传入 `context_files` / `include_diff=True`（或先跑 `python3 -B manage.py pack-context` 生成最小行号切片简报），严禁无切片让冷启动 CLI 全仓扫描。遇认证或人工验证（`auth_or_captcha`）立即停手报告。",
+        "**执行与审核（含低额度节约原则）**：确定性工作直接用本地脚本；开工先看 `manage.py status --json` 的 `low_quota_members`（对低额度成员按需节约，优先留给必要跨家族复核或关键任务）。执行与跨家族只读复核按 `config/team.json` 的 `channel_routing` 与 `review_candidates`（结合 `live_routing` / `live_review_candidates` 实时可用性）选择，优先选用非低额度跨家族成员（如 `codex_ro`、`agy_ro`、`aws_quick`、`doubao_ro`、`grok_ro`、`deepseek_ro`、`codebuddy_ro`），严禁同家族互审（如 `gemini_pi`、`agy_worker` 与 `antigravity` 同属 `gemini` 严禁互审）。**`pack-context` 默认闭环**：派单给本地 CLI 时默认传入 `context_files` / `include_diff=True`（或先跑 `python3 -B manage.py pack-context` 生成最小行号切片简报），严禁无切片让冷启动 CLI 全仓扫描。`image` 首选 ChatGPT Web（`chatgpt_web`），`video` 首选 Google Flow（`google_flow`），另可选对方作直接选择。遇认证或人工验证（`auth_or_captcha`）立即停手报告，图片和视频均禁止降级。",
         "**交付证据** 运行 `manage.py gate check-delivery` 时提供 `brief.md`、作者日志和复核文件，传入任务类型、任务编号与派单编号。可选的 `thread.md` 如存在，必须为非空、独立的常规文件，不能是软链。图片和视频另需 Web 回执。",
         "**视觉双绿灯**：前端/视觉任务须先定 `visual_spec.md`，出实机渲染截图经独立多模态审者 `VISUAL-PASS` 后方可总装交付。"
       ]
@@ -83,7 +83,7 @@
     ],
     "effort_routing": "按成员的模型能力与 config/team.json 中的任务预设推荐思考深度。route 只读展示验收历史，历史统计不会改变档位。PM 主会话沿用本身的选择。",
     "orca_bots": [
-      "**团队分工**：PM 随主会话入口切换。执行主力优先 Gemini Pi，主核查/审阅优先Codex（跨家族只读复核，Codex与DeepSeek均可选，Gemini Pi与Antigravity同属 Gemini 严禁互审，即使Antigravity是 PM 也不例外）；审核候选含Codex、DeepSeek、Claude、Antigravity，审核使用只读通道，不得自审或同家族互审。",
+      "**团队分工**：PM 随主会话入口动态切换（无静态默认 PM）。执行与主核查/审阅按 `channel_routing` 和 `review_candidates` 选派（如 AGY、Codex、Gemini Pi、AWS Quick、Doubao、Grok、DeepSeek、CodeBuddy、Claude；Gemini Pi、AGY 与 Antigravity 同属 Gemini 严禁互审，即使 Antigravity 是 PM 也不例外），审核使用只读通道，不得自审或同家族互审。",
       "**PiPi（`pi`）**：`deepseek-reasoner`（与DeepSeek `deepseek` 同属 `deepseek` 家族，**严禁互审**）。",
       "**CodeBuddy（`codebuddy`）**：短切片保护（限单文件或约 200 行内变更 / 只读审）。",
       "**北冥有鱼（`qwen-code`）**：前端原型、长文档压缩与多模态审图（受 Qoder 配额限制，派前核实）。"

@@ -174,11 +174,16 @@ def render_team_routing_block(team: dict[str, Any]) -> str:
         else {}
     )
 
+    pm_line = (
+        f"- **默认 PM**：{_format_pm(pm_id, members)}"
+        if pm_id
+        else "- **实时 PM 判定**：无静态兜底；完全由当前主会话入口（`sessions claim` / `COWORK_ACTIVE_PM`）按 `pm_by_main_cli` 动态确定"
+    )
     lines = [
         START_MARKER,
         "> 本区块由 `python3 -B tools/sync_code_first_skill.py` 从 `config/team.json` 自动生成，请勿手工修改；运行时真源以 `manage.py guide --json` / `config/team.json` 为准。",
         "",
-        f"- **默认 PM**：{_format_pm(pm_id, members)}",
+        pm_line,
         f"- **活跃成员**：{_format_active_members(members)}",
         f"- **当前暂停成员**：{_format_paused_members(members)}",
         f"- **低额度预警成员**：{_format_low_quota_members(members)}",

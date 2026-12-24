@@ -128,7 +128,7 @@ def build_deepseek_command(
     validate_model_capability(fixed_model, task_kind=task_kind)
     # The active PM has no worker preset requirement. Never adapt a profiled member.
     adaptive = None
-    is_pm = task_profile is None and resolve_active_pm(data_team, main_cli=main_cli) == "deepseek"
+    is_pm = task_profile is None and resolve_active_pm(data_team, main_cli=main_cli, required=False) == "deepseek"
     if is_pm or "task_profiles" not in spec:
         check_budget(effort)
     _, routed, clamp_info = worker_route(spec, task_kind, None, dict(

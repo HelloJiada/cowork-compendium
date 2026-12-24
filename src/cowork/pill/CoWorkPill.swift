@@ -525,7 +525,7 @@ final class PillModel: ObservableObject {
     private var clampedBarEdge: DockEdge?
 
     nonisolated static let coreMemberIDs: [String] = [
-        "antigravity", "aws_quick", "claude", "codebuddy", "codex", "deepseek", "doubao", "gemini_pi", "grok",
+        "antigravity", "agy_worker", "aws_quick", "claude", "codebuddy", "codex", "deepseek", "doubao", "gemini_pi", "grok",
     ]
     nonisolated static let webChannelIDs: Set<String> = [
         "google_flow", "chatgpt_web",
@@ -582,6 +582,9 @@ final class PillModel: ObservableObject {
     }
 
     nonisolated static func canonicalMemberID(_ raw: String) -> String {
+        if raw == "agy_ro" || raw == "agy_rw" || raw == "agy_worker" || raw == "agy_cli" {
+            return "agy_worker"
+        }
         for suffix in ["_ro", "_rw"] where raw.hasSuffix(suffix) {
             return String(raw.dropLast(suffix.count))
         }
@@ -590,6 +593,7 @@ final class PillModel: ObservableObject {
 
     nonisolated static let memberBadges: [String: String] = [
         "antigravity": "A",
+        "agy_worker": "A",
         "gemini_pi": "G",
         "aws_quick": "Q",
         "codex": "C",
@@ -659,6 +663,7 @@ final class PillModel: ObservableObject {
         }
         switch canonicalMemberID(raw) {
         case "antigravity": return "antigravity"
+        case "agy_worker": return "antigravity_cli"
         case "aws_quick": return "aws quick"
         case "chatgpt_web": return "chatgpt web"
         case "claude": return "claude"
@@ -2743,6 +2748,8 @@ func memberWorkingText(_ memberID: String?) -> String {
         return "严谨审查中…"
     case "antigravity":
         return "PM 坐镇盯盘中"
+    case "agy_worker":
+        return "AGY 写码推进中…"
     case "claude":
         return "休眠中，叫我再醒"
     default:
@@ -3039,6 +3046,7 @@ enum HUDArtworkCache {
     private static func assetSpec(for canonicalID: String) -> (file: String, tint: NSColor?)? {
         switch canonicalID {
         case "antigravity": return ("antigravity", nil)
+        case "agy_worker": return ("agy_worker", nil)
         case "codex", "chatgpt_web": return ("chatgpt", openAIGreen)
         case "deepseek": return ("deepseek", nil)
         case "aws_quick": return ("aws_quick", nil)
@@ -6257,7 +6265,7 @@ struct PillLaunchOptions {
     var assetsDir: String?
 
     static let demoBotWhitelist: Set<String> = [
-        "all", "antigravity", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude",
+        "all", "antigravity", "agy_worker", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude",
     ]
 
     static func validateMemberID(_ raw: String, flag: String) throws -> String {

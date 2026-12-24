@@ -172,4 +172,4 @@ def run(args):
                                  attempt_id=args.attempt_id, reviewer=pm, outcome="failed",
                                  reason=args.reason, source="pm.reject", require_match=True)
         snap = budget.ledger_snapshot()
-    return {"ok": True, "pm": resolve_active_pm(), "tasks": board(snap, args.task_id)}
+    return {"ok": True, "pm": resolve_active_pm(required=False), "tasks": board(snap, args.task_id)}

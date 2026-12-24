@@ -348,7 +348,9 @@ def build_overview_payload(*, day: str | None = None, runs_limit: int = 30, live
         )
         cooldown = cooldowns.get(key)
         low_info = low_map.get(key)
-        official_info = official_quotas.get(key)
+        official_info = official_quotas.get(key) or (
+            official_quotas.get("antigravity") if key == "agy_worker" else None
+        )
         members.append({
             "id": key, "name": entry.get("name") or key, "family": entry.get("family"),
             "paused": bool(entry.get("paused")), "paused_reason": entry.get("paused_reason"),
@@ -558,6 +560,242 @@ def _task_id(value: object) -> str:
     return value
 
 
+_HISTORY_RANGE_MODES = frozenset({"today", "day", "7d", "30d", "all"})
+_HISTORY_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _validate_history_day(value: object) -> str:
+    if not isinstance(value, str) or not _HISTORY_DAY_RE.fullmatch(value):
+        raise ValueError("日期格式无效，应为 YYYY-MM-DD")
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("日期格式无效，应为 YYYY-MM-DD") from None
+    return value
+
+
+def _history_row_day(row: Mapping) -> str | None:
+    raw_day = row.get("day")
+    if isinstance(raw_day, str) and _HISTORY_DAY_RE.fullmatch(raw_day):
+        try:
+            datetime.strptime(raw_day, "%Y-%m-%d")
+            return raw_day
+        except ValueError:
+            pass
+    ts = _attempt_timestamp(row)
+    if ts is not None:
+        return ts.strftime("%Y-%m-%d")
+    return None
+
+
+def _date_range_inclusive(start_str: str, end_str: str) -> list[str]:
+    start_date = datetime.strptime(start_str, "%Y-%m-%d").date()
+    end_date = datetime.strptime(end_str, "%Y-%m-%d").date()
+    days = (end_date - start_date).days
+    return [(start_date + timedelta(days=offset)).isoformat() for offset in range(days + 1)]
+
+
+def build_history_payload(
+    *,
+    range_mode: str | None = None,
+    day: str | None = None,
+    today: str | None = None,
+) -> dict:
+    raw_range = range_mode.strip() if isinstance(range_mode, str) else range_mode
+    raw_day = day.strip() if isinstance(day, str) else day
+    has_range = raw_range is not None and raw_range != ""
+    has_day = raw_day is not None and raw_day != ""
+    if not has_range:
+        mode = "day" if has_day else "today"
+    else:
+        mode = str(raw_range)
+    if mode not in _HISTORY_RANGE_MODES:
+        raise ValueError("不支持的时间范围")
+    day_str = _validate_history_day(str(raw_day)) if has_day else None
+    if mode == "day" and day_str is None:
+        raise ValueError("按日查询必须提供 day 参数")
+    if mode != "day" and day_str is not None:
+        raise ValueError("仅 range=day 允许指定 day 参数")
+    if today is not None and today != "":
+        today_str = _validate_history_day(today)
+    else:
+        today_str = _validate_history_day(budget.today())
+
+    snapshot = budget.ledger_snapshot()
+    raw_attempts = snapshot.get("attempts") if isinstance(snapshot, Mapping) else None
+    raw_acceptances = snapshot.get("acceptances") if isinstance(snapshot, Mapping) else None
+    attempts_list = raw_attempts if isinstance(raw_attempts, list) else []
+    acceptances_list = raw_acceptances if isinstance(raw_acceptances, list) else []
+
+    attempts_by_day: dict[str, list[dict]] = {}
+    acceptances_by_day: dict[str, list[dict]] = {}
+    all_days_set: set[str] = set()
+
+    for row in attempts_list:
+        if not isinstance(row, Mapping):
+            continue
+        row_day = _history_row_day(row)
+        if row_day is None:
+            continue
+        all_days_set.add(row_day)
+        attempts_by_day.setdefault(row_day, []).append(dict(row))
+
+    for row in acceptances_list:
+        if not isinstance(row, Mapping):
+            continue
+        row_day = _history_row_day(row)
+        if row_day is None:
+            continue
+        all_days_set.add(row_day)
+        acceptances_by_day.setdefault(row_day, []).append(dict(row))
+
+    available_days = sorted(all_days_set, reverse=True)
+    available_day_stats = []
+    for d in available_days:
+        calls = 0
+        total_tokens = 0
+        for row in attempts_by_day.get(d, ()):
+            if row.get("cached"):
+                continue
+            calls += 1
+            total_tokens += _timeline_token_int(row.get("input_tokens")) + _timeline_token_int(
+                row.get("output_tokens")
+            )
+        available_day_stats.append({
+            "day": d,
+            "calls": calls,
+            "total_tokens": total_tokens,
+        })
+
+    today_date = datetime.strptime(today_str, "%Y-%m-%d").date()
+    if mode == "today":
+        selected_days = [today_str]
+    elif mode == "day":
+        assert day_str is not None
+        selected_days = [day_str]
+    elif mode == "7d":
+        selected_days = [(today_date - timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+    elif mode == "30d":
+        selected_days = [(today_date - timedelta(days=i)).isoformat() for i in range(29, -1, -1)]
+    else:
+        selected_days = sorted(available_days) if available_days else [today_str]
+    selected_day_set = set(selected_days)
+
+    if mode in ("7d", "30d"):
+        daily_days = list(selected_days)
+    elif mode == "all":
+        if available_days:
+            min_day = available_days[-1]
+            max_day = available_days[0]
+            span = (
+                datetime.strptime(max_day, "%Y-%m-%d").date()
+                - datetime.strptime(min_day, "%Y-%m-%d").date()
+            ).days
+            if span <= 31:
+                daily_days = _date_range_inclusive(min_day, max_day)
+            else:
+                daily_days = sorted(available_days)
+        else:
+            daily_days = [today_str]
+    else:
+        target_day = today_str if mode == "today" else day_str
+        assert target_day is not None
+        recent_7 = {(today_date - timedelta(days=i)).isoformat() for i in range(6, -1, -1)}
+        merged = sorted(recent_7 | all_days_set | {target_day})
+        if len(merged) > 14:
+            idx = merged.index(target_day)
+            start = max(0, idx - 6)
+            end = start + 14
+            if end > len(merged):
+                end = len(merged)
+                start = max(0, end - 14)
+            daily_days = merged[start:end]
+        else:
+            daily_days = merged
+
+    daily = []
+    for d in daily_days:
+        day_attempts = attempts_by_day.get(d, [])
+        day_acceptances = acceptances_by_day.get(d, [])
+        day_summary = budget._summarize_attempts(day_attempts, d)
+        day_totals = day_summary["totals"]
+        day_acc = budget._summarize_acceptances(day_acceptances, None)
+        day_report = router.cost_efficiency_report(
+            day=None,
+            snapshot={"attempts": day_attempts, "acceptances": day_acceptances},
+        )
+        in_tok = int(day_totals.get("input_tokens") or 0)
+        cached_tok = int(day_totals.get("cached_input_tokens") or 0)
+        uncached_tok = int(day_totals.get("uncached_input_tokens") or 0)
+        out_tok = int(day_totals.get("output_tokens") or 0)
+        daily.append({
+            "day": d,
+            "calls": int(day_totals.get("calls") or 0),
+            "estimated_calls": int(day_totals.get("estimated_calls") or 0),
+            "input_tokens": in_tok,
+            "uncached_input_tokens": uncached_tok,
+            "cached_input_tokens": cached_tok,
+            "output_tokens": out_tok,
+            "total_tokens": in_tok + out_tok,
+            "cache_hit_ratio": round(cached_tok / in_tok, 4) if in_tok > 0 else 0,
+            "total_tasks": day_report["total_tasks"],
+            "passed_tasks": day_report["passed_tasks"],
+            "first_pass_tasks": day_report["first_pass_tasks"],
+            "first_pass_rate": day_report["first_pass_rate"],
+            "avg_rework_rounds": day_report["avg_rework_rounds"],
+            "acceptance_passed": day_acc["passed"],
+            "acceptance_failed": day_acc["failed"],
+            "pass_rate": day_acc["pass_rate"],
+            "selected": True if mode == "all" else (d in selected_day_set),
+        })
+
+    scoped_attempts: list[dict] = []
+    scoped_acceptances: list[dict] = []
+    for d in selected_days:
+        scoped_attempts.extend(attempts_by_day.get(d, ()))
+        scoped_acceptances.extend(acceptances_by_day.get(d, ()))
+
+    scope_day_key = (
+        today_str
+        if mode == "today"
+        else (day_str if mode == "day" else f"{selected_days[0]}..{selected_days[-1]}")
+    )
+    summary = budget._summarize_attempts(scoped_attempts, scope_day_key)
+    summary["acceptance"] = budget._summarize_acceptances(scoped_acceptances, None)
+    report = router.cost_efficiency_report(
+        day=None,
+        snapshot={"attempts": scoped_attempts, "acceptances": scoped_acceptances},
+    )
+
+    label_map = {
+        "today": f"今日 ({today_str})",
+        "day": f"单日 {day_str}",
+        "7d": "近 7 天",
+        "30d": "近 30 天",
+        "all": "全部累计",
+    }
+    scope = {
+        "mode": mode,
+        "day": today_str if mode == "today" else (day_str if mode == "day" else None),
+        "label": label_map[mode],
+        "start_day": selected_days[0],
+        "end_day": selected_days[-1],
+        "day_count": len(selected_days),
+        "is_today": (mode == "today") or (mode == "day" and day_str == today_str),
+        "today": today_str,
+    }
+    return {
+        "ok": True,
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "scope": scope,
+        "available_days": available_days,
+        "available_day_stats": available_day_stats,
+        "daily": daily,
+        "summary": summary,
+        "report": report,
+    }
+
+
 def build_task_detail_payload(task_id: str) -> dict:
     _task_id(task_id)
     snapshot = budget.ledger_snapshot(task_id=task_id)
@@ -685,6 +923,18 @@ def register_routes(mcp_server) -> None:
     @mcp_server.custom_route("/api/overview", methods=["GET"])
     async def overview(request: Request):
         return JSONResponse(await asyncio.to_thread(build_overview_payload), headers=no_store)
+
+    @mcp_server.custom_route("/api/history", methods=["GET"])
+    async def history(request: Request):
+        range_mode = request.query_params.get("range") or None
+        day = request.query_params.get("day") or None
+        try:
+            data = await asyncio.to_thread(
+                build_history_payload, range_mode=range_mode, day=day
+            )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "reason": str(exc)}, status_code=400, headers=no_store)
+        return JSONResponse(data, headers=no_store)
 
     @mcp_server.custom_route("/api/tasks/{task_id:path}", methods=["GET"])
     async def detail(request: Request):

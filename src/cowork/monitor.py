@@ -546,6 +546,7 @@ def summarize_stream_line(protocol: str, line: str) -> tuple[str | None, str | N
         aliases = {
             "ds": "deepseek", "deepseek_ro": "deepseek", "deepseek_rw": "deepseek",
             "gemini_pi": "pi", "antigravity": "agy",
+            "agy_worker": "agy", "agy_ro": "agy", "agy_rw": "agy",
             "aws_quick": "quick",
             "grok": "grok", "grok_ro": "grok", "grok_rw": "grok",
             "doubao": "doubao", "doubao_ro": "doubao", "doubao_rw": "doubao",

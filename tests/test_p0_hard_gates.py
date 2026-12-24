@@ -89,40 +89,40 @@ class PausedMemberHardGateTests(unittest.TestCase):
             self.assertNotIn("claude", st["paused_members"])
 
         paused = copy.deepcopy(team)
-        paused["pm"] = "antigravity"
         paused["members"]["antigravity"].pop("paused", None)
         paused["members"]["antigravity"].pop("paused_reason", None)
         paused["members"]["claude"]["paused"] = True
         paused["members"]["claude"]["paused_reason"] = "quota"
 
-        for member in ("claude", "claude_adb"):
-            with self.assertRaisesRegex(ValueError, "is paused"):
-                gate.check_role(member, "deepseek", team=paused)
-            with self.assertRaisesRegex(ValueError, "已暂停使用"):
-                quota.check_available(member, team=paused)
-
-        with self.assertRaisesRegex(ValueError, "is paused"):
-            gate.check_role("deepseek", "claude", team=paused)
-
-        if live_paused:
+        with patch.dict(os.environ, {"COWORK_ACTIVE_PM": "antigravity"}):
             for member in ("claude", "claude_adb"):
                 with self.assertRaisesRegex(ValueError, "is paused"):
-                    gate.check_role(member, "deepseek", team=team)
+                    gate.check_role(member, "deepseek", team=paused)
                 with self.assertRaisesRegex(ValueError, "已暂停使用"):
-                    quota.check_available(member, team=team)
+                    quota.check_available(member, team=paused)
+
             with self.assertRaisesRegex(ValueError, "is paused"):
-                gate.check_role("antigravity", "claude", team=team)
+                gate.check_role("deepseek", "claude", team=paused)
+
+            if live_paused:
+                for member in ("claude", "claude_adb"):
+                    with self.assertRaisesRegex(ValueError, "is paused"):
+                        gate.check_role(member, "deepseek", team=team)
+                    with self.assertRaisesRegex(ValueError, "已暂停使用"):
+                        quota.check_available(member, team=team)
+                with self.assertRaisesRegex(ValueError, "is paused"):
+                    gate.check_role("agy_worker", "claude", team=team)
 
         self.assertTrue(gate.check_role("codex", "deepseek", team=team, main_cli="deepseek", main_session_id="test")["ok"])
 
     def test_paused_blocks_dispatch_and_reviews_and_unpaused_allows(self) -> None:
         paused = copy.deepcopy(config.load_team())
-        paused["pm"] = "antigravity"
         paused["members"]["antigravity"].pop("paused", None)
         paused["members"]["antigravity"].pop("paused_reason", None)
         paused["members"]["claude"]["paused"] = True
         paused["members"]["claude"]["paused_reason"] = "quota"
-        with patch.object(config, "load_team", return_value=paused), \
+        with patch.dict(os.environ, {"COWORK_ACTIVE_PM": "antigravity"}), \
+             patch.object(config, "load_team", return_value=paused), \
              patch.object(gate, "load_team", return_value=paused), \
              patch.object(quota, "load_team", return_value=paused), \
              patch.object(dispatch, "load_team", return_value=paused), \
@@ -136,7 +136,8 @@ class PausedMemberHardGateTests(unittest.TestCase):
             self.assertIn("is paused", deepseek_res)
             run_mock.assert_not_called()
 
-        with patch.object(gate, "load_team", return_value=paused), \
+        with patch.dict(os.environ, {"COWORK_ACTIVE_PM": "antigravity"}), \
+             patch.object(gate, "load_team", return_value=paused), \
              patch.object(quota, "load_team", return_value=paused), \
              patch.object(config, "load_team", return_value=paused), \
              patch.object(dispatch, "load_team", return_value=paused), \
@@ -154,6 +155,7 @@ class PausedMemberHardGateTests(unittest.TestCase):
         final_deepseek = json.dumps({"type": "final", "reason": {"kind": "completed"}, "text": "PASS"})
         fake_proc = Mock(pid=99999)
         with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict(os.environ, {"COWORK_ACTIVE_PM": "antigravity"}), \
              patch.object(config, "load_team", return_value=unpaused), \
              patch.object(gate, "load_team", return_value=unpaused), \
              patch.object(quota, "load_team", return_value=unpaused), \
@@ -212,14 +214,14 @@ class PausedMemberHardGateTests(unittest.TestCase):
                 config.load_team(target)
 
             unpaused = copy.deepcopy(base)
-            unpaused["pm"] = "antigravity"
             unpaused["members"]["antigravity"].pop("paused", None)
             unpaused["members"]["antigravity"].pop("paused_reason", None)
             unpaused["members"]["claude"].pop("paused", None)
             unpaused["members"]["claude"].pop("paused_reason", None)
             target.write_text(json.dumps(unpaused), encoding="utf-8")
             loaded = config.load_team(target)
-            self.assertTrue(gate.check_role("claude", "deepseek", team=loaded)["ok"])
+            with patch.dict(os.environ, {"COWORK_ACTIVE_PM": "antigravity"}):
+                self.assertTrue(gate.check_role("claude", "deepseek", team=loaded)["ok"])
             quota.check_available("claude", path=Path(tmp) / "q.json", team=loaded)
 
 

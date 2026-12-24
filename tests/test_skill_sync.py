@@ -130,21 +130,17 @@ class TestCodeFirstSkillSync(unittest.TestCase):
 
     def test_detects_low_quota_and_pm_direct_author_drift(self) -> None:
         mutated_quota = copy.deepcopy(self.team)
-        if mutated_quota["members"]["deepseek"].get("quota_status") == "low":
-            mutated_quota["members"]["deepseek"].pop("quota_status", None)
-            mutated_quota["members"]["deepseek"].pop("quota_note", None)
-        else:
-            mutated_quota["members"]["deepseek"]["quota_status"] = "low"
-            mutated_quota["members"]["deepseek"]["quota_note"] = "测试低额度漂移"
+        mutated_quota["members"]["codex"]["quota_status"] = "low"
+        mutated_quota["members"]["codex"]["quota_note"] = "临时额度偏紧"
         ok_quota, detail_quota = check_skill_sync(self.skill_text, mutated_quota)
         self.assertFalse(ok_quota)
-        self.assertIn("deepseek", detail_quota)
+        self.assertIn("codex", detail_quota)
 
         mutated_pm = copy.deepcopy(self.team)
-        mutated_pm["policies"]["pm_direct_author_by_main_cli"].pop("agy", None)
+        mutated_pm["policies"]["pm_direct_author_by_main_cli"]["antigravity"] = "antigravity"
         ok_pm, detail_pm = check_skill_sync(self.skill_text, mutated_pm)
         self.assertFalse(ok_pm)
-        self.assertIn("agy", detail_pm)
+        self.assertIn("antigravity", detail_pm)
 
 
 if __name__ == "__main__":

@@ -64,7 +64,7 @@ class CompendiumTest(unittest.TestCase):
              '按最后使用时间保留 14 天', '超时或其他失败'),
             ('Google Flow', '直接选择 ChatGPT Web', '不可从 Google Flow 自动降级', '视频禁止降级',
              '认证或人工验证', '本地脚本', '团队态由Gemini Pi主写 + 跨家族复核'),
-            ('Claude', 'Codex', 'Antigravity', 'Gemini Pi', 'DeepSeek', '固定 deepseek-reasoner', '拒绝无效覆盖',
+            ('Claude', 'Codex', 'AGY', 'Gemini Pi', 'DeepSeek', '固定 deepseek-reasoner', '拒绝无效覆盖',
              '验收历史仅用于只读诊断', '交互式续接保留原会话模型/深度（长篇叙事任务除外）'),
             ('当前会话绑定统计', '冷启动与续接用量', '可比用量、耗时与验收记录才是收益证据'),
         ]
@@ -113,6 +113,7 @@ class CompendiumTest(unittest.TestCase):
         self.team['members']['deepseek']['paused'] = True
         self.team['members']['gemini_pi']['reviewer_families'] = ['deepseek']
         self.assertEqual(report.review_pool(self.team, 'gemini_pi'), [])
+        self.team['policies']['pm_direct_author_by_main_cli'] = {'pi': 'gemini_pi'}
         page = self.render(state)
         self.assertIn('Pi CLI · Gemini Pi 担任 PM', page)
         self.assertIn('当前 PM 兼任主写', page)
@@ -175,17 +176,17 @@ class CompendiumTest(unittest.TestCase):
 
     def test_member_cooldown_status_and_expiry(self):
         self.team['members']['claude']['paused'] = True
-        for mid in ('codex', 'antigravity', 'gemini_pi', 'deepseek'):
+        for mid in ('codex', 'agy_worker', 'gemini_pi', 'deepseek'):
             self.team['members'][mid].pop('paused', None)
         self.quota.write_text(json.dumps({'cooldowns': {
             'codex': {'reset_at': '2026-12-23T09:49:00+08:00', 'reason': 'OpenAI usage limit reached'},
-            'antigravity': {'reset_at': '2026-12-21T14:37:42+08:00', 'reason': 'AGY quota reached'},
+            'agy_worker': {'reset_at': '2026-12-21T14:37:42+08:00', 'reason': 'AGY quota reached'},
             'gemini_pi': {'reset_at': '2026-01-01T00:00:00+08:00', 'reason': 'expired'},
         }}), encoding='utf-8')
         now = datetime.fromisoformat('2026-12-20T00:00:00+08:00')
         page = report.render_html(self.team, self.guide, {}, generated='2026-12-20 10:00:00', now=now)
         for mid, expected in (
-            ('claude', '已暂停'), ('codex', '冷却中'), ('antigravity', '冷却中'),
+            ('claude', '已暂停'), ('codex', '冷却中'), ('agy_worker', '冷却中'),
             ('gemini_pi', '已启用'), ('deepseek', '已启用'),
         ):
             card = page.split(f'id="card-{mid}"', 1)[1].split('</button>', 1)[0]
@@ -194,8 +195,8 @@ class CompendiumTest(unittest.TestCase):
         codex_card = page.split('id="card-codex"', 1)[1].split('</button>', 1)[0]
         self.assertIn('class="cool"', codex_card)
         self.assertIn('冷却至 12-23 09:49', codex_card)
-        antigravity_card = page.split('id="card-antigravity"', 1)[1].split('</button>', 1)[0]
-        self.assertIn('冷却至 12-21 14:37', antigravity_card)
+        agy_card = page.split('id="card-agy_worker"', 1)[1].split('</button>', 1)[0]
+        self.assertIn('冷却至 12-21 14:37', agy_card)
         panel = page.split('aria-labelledby="card-codex">', 1)[1].split('</article>', 1)[0]
         self.assertIn('额度冷却中，预计 2026-12-23 09:49 恢复', panel)
         self.assertNotIn('OpenAI usage limit reached', page)

@@ -223,12 +223,14 @@ def _normalize_usage(usage: Any) -> dict[str, int]:
     result: dict[str, int] = {}
     input_tokens = pick(("input_tokens", "inputTokens", "prompt_tokens", "input"))
     cached = pick((
-        "cached_input_tokens", "cache_read_input_tokens", "cacheRead",
-        "cacheReadTokens", "cached_tokens",
+        "cached_input_tokens", "cache_read_input_tokens", "cache_read_tokens",
+        "cacheRead", "cacheReadTokens", "cached_tokens",
     ))
     output_tokens = pick(("output_tokens", "outputTokens", "completion_tokens", "output"))
     net_semantics = (
-        any(key in usage for key in ("cacheRead", "cacheReadTokens", "cache_read_input_tokens"))
+        any(key in usage for key in (
+            "cacheRead", "cacheReadTokens", "cache_read_input_tokens", "cache_read_tokens",
+        ))
         or usage.get("_input_excludes_cache") is True
         or (
             input_tokens is not None

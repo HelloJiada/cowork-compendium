@@ -200,7 +200,7 @@ def worker_mode(member: str, spec: dict[str, Any]) -> str:
     base_args = list(spec.get("base_args") or [])
     if "--sandbox" in base_args:
         idx = base_args.index("--sandbox")
-        if idx + 1 < len(base_args):
+        if idx + 1 < len(base_args) and not str(base_args[idx + 1]).startswith("-"):
             sandbox = str(base_args[idx + 1])
             return "workspace-write" if sandbox == "workspace" else sandbox
     if member == "codex_ro":
@@ -211,9 +211,9 @@ def worker_mode(member: str, spec: dict[str, Any]) -> str:
         return "read-only"
     if member == "grok_rw":
         return "workspace-write"
-    if member in ("doubao_ro", "doubao", "codebuddy_ro", "codebuddy"):
+    if member in ("doubao_ro", "doubao", "codebuddy_ro", "codebuddy", "agy_ro", "agy_worker"):
         return "read-only"
-    if member in ("doubao_rw", "codebuddy_rw"):
+    if member in ("doubao_rw", "codebuddy_rw", "agy_rw"):
         return "workspace-write"
     return "default"
 
@@ -1141,7 +1141,7 @@ def _find_usage(obj: Any) -> dict[str, Any] | None:
     if isinstance(obj, dict):
         if any(key in obj for key in (
             "input_tokens", "output_tokens", "cached_input_tokens",
-            "cache_read_input_tokens", "cache_creation_input_tokens",
+            "cache_read_input_tokens", "cache_read_tokens", "cache_creation_input_tokens",
         )):
             return obj
         for value in obj.values():
@@ -1432,6 +1432,20 @@ def parse_agy_output(stdout_text: str, session_id_hint: str | None = None) -> di
     error = None
     if isinstance(data, dict) and str(data.get("status")).lower() in ("error", "failed", "failure"):
         error = str(data.get("error") or text or data["status"])
+    if isinstance(data, dict) and error is None:
+        denied = data.get("denied_actions")
+        if isinstance(denied, list) and denied and not text:
+            labels: list[str] = []
+            for item in denied:
+                if isinstance(item, dict):
+                    label = item.get("display_name") or item.get("action")
+                    if label:
+                        labels.append(str(label))
+                elif item is not None:
+                    labels.append(str(item))
+            if not labels:
+                labels.append("unknown")
+            error = f"AGY 权限拒绝导致无输出中止: {', '.join(labels)}"
     return {"session_id": session_id, "text": text, "usage": usage, "error": error}
 
 

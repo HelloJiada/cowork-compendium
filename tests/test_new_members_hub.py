@@ -41,15 +41,16 @@ class NewMembersHubTests(unittest.TestCase):
             self.assertEqual(config.resolve_member_id(f"{member_id}_rw", team), member_id)
 
         # Cross-family checks among the two new members and existing members
-        for author, reviewer in (
-            ("doubao", "codebuddy"),
-            ("codebuddy", "doubao"),
-            ("codex", "doubao"),
-            ("codex", "codebuddy"),
-        ):
-            res = gate.check_role(author, reviewer)
-            self.assertEqual(res["author"], author)
-            self.assertEqual(res["reviewer"], reviewer)
+        with patch.dict(os.environ, {"COWORK_ACTIVE_PM": "antigravity"}):
+            for author, reviewer in (
+                ("doubao", "codebuddy"),
+                ("codebuddy", "doubao"),
+                ("gemini_pi", "doubao"),
+                ("gemini_pi", "codebuddy"),
+            ):
+                res = gate.check_role(author, reviewer)
+                self.assertEqual(res["author"], author)
+                self.assertEqual(res["reviewer"], reviewer)
 
     def test_adapters_build_headless_and_interactive_commands(self) -> None:
         team = config.load_team()
@@ -106,11 +107,11 @@ class NewMembersHubTests(unittest.TestCase):
             self.assertEqual(sid, "sess-42")
             self.assertIsNotNone(summary)
 
-    def test_doubao_uses_deepseek_v41_flash_for_heavy_reasoning(self) -> None:
+    def test_doubao_uses_deepseek_v3_for_heavy_reasoning(self) -> None:
         team = config.load_team()
         doubao_cli = team["members"]["doubao"]["cli"]
         self.assertIn("deepseek-v3", doubao_cli["allowed_models"])
-        self.assertNotIn("person-deepseek-v4-pro-ga-260813", doubao_cli["allowed_models"])
+        self.assertNotIn("deepseek-r1-deprecated", doubao_cli["allowed_models"])
         for profile in ("code_review", "architecture", "technical_plan", "debug", "breakthrough"):
             self.assertEqual(doubao_cli["task_profiles"][profile]["model"], "deepseek-v3")
             self.assertEqual(doubao_cli["task_profiles"][profile]["effort"], "high")

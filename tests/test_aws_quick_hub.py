@@ -85,9 +85,9 @@ class AWSQuickConfigAndGateTests(unittest.TestCase):
         self.assertEqual(
             cli["effort_by_task_kind"],
             {
-                "research": "low",
+                "research": "medium",
                 "planning": "medium",
-                "writing": "low",
+                "writing": "medium",
                 "novel_writing": "medium",
                 "doc_review": "medium",
                 "second_opinion": "medium",
@@ -97,8 +97,8 @@ class AWSQuickConfigAndGateTests(unittest.TestCase):
         self.assertIn("aws_quick", team["members"]["gemini_pi"]["reviewer_families"])
         for kind in ("research", "planning", "writing", "novel_writing", "doc_review", "second_opinion"):
             self.assertIn("aws_quick", team["channel_routing"][kind])
-        self.assertEqual(team["channel_routing"]["code"], ["gemini_pi", "doubao_rw", "grok_rw", "deepseek_rw", "codebuddy_rw"])
-        self.assertEqual(team["channel_routing"]["script"], ["codebuddy_rw", "doubao_rw", "gemini_pi", "grok_rw", "deepseek_rw"])
+        self.assertEqual(team["channel_routing"]["code"], ["agy_rw", "codex_rw", "gemini_pi", "doubao_rw", "grok_rw", "deepseek_rw", "codebuddy_rw"])
+        self.assertEqual(team["channel_routing"]["script"], ["codebuddy_rw", "agy_rw", "codex_rw", "doubao_rw", "gemini_pi", "grok_rw", "deepseek_rw"])
 
         self.assertTrue({"quick-fast", "quick-balanced", "quick-smart"} <= set(MODEL_CAPABILITIES))
         fast = get_model_capability("quick-fast")
@@ -120,15 +120,15 @@ class AWSQuickConfigAndGateTests(unittest.TestCase):
             self.assertNotIn("code", cap.supported_task_kinds)
         self.assertEqual(
             get_model_capability("quick-fast").label,
-            "AWS Quick Fast（轻量）",
+            "AWS Quick 快（≈ GPT-5.2 级快模，2025.12 截断）",
         )
         self.assertEqual(
             get_model_capability("quick-balanced").label,
-            "AWS Quick Balanced（均衡）",
+            "AWS Quick 均衡（≈ Claude Sonnet 4.5/4.6）",
         )
         self.assertEqual(
             get_model_capability("quick-smart").label,
-            "AWS Quick Smart（深度）",
+            "AWS Quick 智能（≈ Claude Opus 4.5/4.6）",
         )
 
     def test_cross_family_reviews_and_self_review_rejection(self):
@@ -185,7 +185,7 @@ class AWSQuickAdapterTests(unittest.TestCase):
     def test_mode_mapping_and_quick_fast_skips_thinking(self):
         cases = (
             ("copy", "research", "fast", None),
-            ("research", "research", "balanced", "low"),
+            ("research", "research", "balanced", "medium"),
             ("architecture", "planning", "smart", "high"),
         )
         for profile, task_kind, mode, thinking in cases:
@@ -385,13 +385,13 @@ class AWSQuickDispatchResumeTests(unittest.TestCase):
         first_cmd, second_cmd = commands
         self.assertEqual(first_cmd[0], "/fake/aws-quick")
         self.assertEqual(first_cmd[first_cmd.index("--mode") + 1], "balanced")
-        self.assertEqual(first_cmd[first_cmd.index("--thinking") + 1], "low")
+        self.assertEqual(first_cmd[first_cmd.index("--thinking") + 1], "medium")
         self.assertEqual(first_cmd.count("--json"), 1)
         self.assertNotIn("--conversation-id", first_cmd)
         self.assertEqual(first_cmd[-1], "第一轮调研")
 
         self.assertEqual(second_cmd[second_cmd.index("--mode") + 1], "balanced")
-        self.assertEqual(second_cmd[second_cmd.index("--thinking") + 1], "low")
+        self.assertEqual(second_cmd[second_cmd.index("--thinking") + 1], "medium")
         self.assertEqual(second_cmd[second_cmd.index("--conversation-id") + 1], "conv-e2e-123")
         self.assertEqual(second_cmd.count("--json"), 1)
         self.assertEqual(second_cmd[-1], "第二轮续接")
@@ -401,7 +401,7 @@ class AWSQuickDispatchResumeTests(unittest.TestCase):
         self.assertEqual(record["protocol"], "quick")
         self.assertEqual(record["session_id"], "conv-e2e-123")
         self.assertEqual(record["model"], "quick-balanced")
-        self.assertEqual(record["effort"], "low")
+        self.assertEqual(record["effort"], "medium")
         self.assertEqual(record["worker_member"], "aws_quick")
 
     def test_dispatch_aws_quick_passes_attach_flags_and_rejects_other_members(self):

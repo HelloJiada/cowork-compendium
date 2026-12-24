@@ -38,7 +38,7 @@ def patch_unpaused_team(testcase: unittest.TestCase, *, pm=None, headless=False)
         testcase.addCleanup(p.stop)
     session_dir = tempfile.TemporaryDirectory()
     testcase.addCleanup(session_dir.cleanup)
-    p = patch.object(sessions, "BINDINGS_FILE", Path(session_dir.name) / "sessions" / "bindings.json")
+    p = patch.object(sessions, "BINDINGS_FILE", Path(session_dir.name) / "main_sessions" / "bindings.json")
     p.start()
     testcase.addCleanup(p.stop)
     p = patch.object(sessions, "TASK_SESSIONS_FILE", Path(session_dir.name) / "sessions" / "task_sessions.json")
@@ -62,3 +62,19 @@ def patch_unpaused_team(testcase: unittest.TestCase, *, pm=None, headless=False)
     })
     env.start()
     testcase.addCleanup(env.stop)
+    # Claim an explicit test main session in the isolated temp bindings file
+    # (no static team["pm"] fallback exists anymore).
+    _PM_TO_MAIN_CLI = {
+        "antigravity": "antigravity",
+        "agy_worker": "agy",
+        "gemini_pi": "pi",
+        "codex": "codex",
+        "claude": "claude",
+        "deepseek": "deepseek",
+        "grok": "grok",
+        "doubao": "doubao",
+        "codebuddy": "codebuddy",
+        "aws_quick": "aws_quick",
+    }
+    test_main_cli = _PM_TO_MAIN_CLI.get(pm or "antigravity", "antigravity")
+    sessions.set_active_main((test_main_cli, "test-main-session"))

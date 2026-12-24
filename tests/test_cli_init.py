@@ -29,7 +29,7 @@ class InitAutoDiscoverTests(unittest.TestCase):
             entry.pop("paused", None)
             entry.pop("paused_reason", None)
             entry.pop("hidden", None)
-        base["pm"] = "gemini_pi"
+        base.pop("pm", None)
         self.team_path.write_text(json.dumps(base, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def test_config_rejects_hidden_without_paused(self) -> None:
@@ -52,12 +52,13 @@ class InitAutoDiscoverTests(unittest.TestCase):
         self.assertTrue(scan["recommended_clis"][0]["cross_family_complement"])
 
     def test_interactive_onboarding_asks_team_members_and_pm_and_hides_unselected(self) -> None:
+        # Machine has 3 CLIs installed: claude (#1), codex (#2), agy_worker (#3)
         installed_bins = {
             "agy": "/usr/local/bin/agy",
             "claude": "/usr/local/bin/claude",
             "codex": "/usr/local/bin/codex",
         }
-        answers = iter(["1,2", "2"])
+        answers = iter(["1,3", "1"])  # Select #1 (claude) & #3 (agy_worker), assign #1 (claude) as PM
         printed: list[str] = []
 
         with patch.object(dispatch, "resolve_bin", side_effect=lambda name, **_: installed_bins.get(name)):
@@ -73,11 +74,11 @@ class InitAutoDiscoverTests(unittest.TestCase):
         self.assertIn("请选择要加入团队的 CLI", joined)
         self.assertIn("请指派哪位成员担任默认 PM", joined)
         self.assertEqual(res["pm"], "claude")
-        self.assertEqual(sorted(m["id"] for m in res["enabled"]), ["antigravity", "claude"])
+        self.assertEqual(sorted(m["id"] for m in res["enabled"]), ["agy_worker", "claude"])
         self.assertIn("codex", [m["id"] for m in res["hidden"]])
 
         loaded = config.load_team(self.team_path)
-        self.assertEqual(loaded["pm"], "claude")
+        self.assertNotIn("pm", loaded)  # No static fallback PM written to team.json
         self.assertTrue(loaded["members"]["codex"].get("hidden"))
         self.assertTrue(loaded["members"]["codex"].get("paused"))
         self.assertTrue(loaded["members"]["grok"].get("hidden"))
@@ -97,7 +98,7 @@ class InitAutoDiscoverTests(unittest.TestCase):
              patch.object(dispatch, "resolve_bin", side_effect=lambda name, **_: installed_bins.get(name)), \
              patch.object(cli, "_http_mcp_health", return_value={"ok": True, "running": False, "pid": None, "stale": False}):
             ov = dashboard.build_overview_payload()
-            self.assertEqual(sorted(m["id"] for m in ov["members"]), ["antigravity", "claude"])
+            self.assertEqual(sorted(m["id"] for m in ov["members"]), ["agy_worker", "claude"])
             doc = cli.doctor()
             self.assertTrue(doc["ok"], doc)
             self.assertEqual(sorted(doc["required_binaries"].keys()), ["claude"])
@@ -154,7 +155,7 @@ class InitAutoDiscoverTests(unittest.TestCase):
 
         installed_bins = {"agy": "/bin/agy", "claude": "/bin/claude", "codex": "/bin/codex"}
         with patch.object(dispatch, "resolve_bin", side_effect=lambda name, **_: installed_bins.get(name)):
-            cli.init_workspace(dry_run=False, members=["antigravity", "codex"], pm="antigravity", team_path=self.team_path)
+            cli.init_workspace(dry_run=False, members=["agy_worker", "codex"], pm="agy_worker", team_path=self.team_path)
             mid = config.load_team(self.team_path)
             self.assertTrue(mid["members"]["claude"].get("paused"))
             self.assertTrue(mid["members"]["claude"].get("hidden"))
@@ -192,10 +193,10 @@ class InitAutoDiscoverTests(unittest.TestCase):
 
         installed_bins = {"agy": "/bin/agy", "codex": "/bin/codex"}
         with patch.object(dispatch, "resolve_bin", side_effect=lambda name, **_: installed_bins.get(name)):
-            cli.init_workspace(dry_run=False, members=["antigravity", "codex"], pm="antigravity", team_path=self.team_path)
+            cli.init_workspace(dry_run=False, members=["agy_worker", "codex"], pm="agy_worker", team_path=self.team_path)
         loaded = config.load_team(self.team_path)
         html = mod.render_html(loaded, config.load_guide(), {"bindings": {}}, cooldowns={})
-        self.assertIn("card-antigravity", html)
+        self.assertIn("card-agy_worker", html)
         self.assertIn("card-codex", html)
         self.assertNotIn("card-grok", html)
         self.assertNotIn('"grok":', html)

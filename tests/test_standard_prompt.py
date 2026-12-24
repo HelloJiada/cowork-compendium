@@ -29,7 +29,10 @@ class StandardPromptTests(unittest.TestCase):
 
     def test_team_json_defines_code_first_prompt_truth(self) -> None:
         self.assertIsInstance(self.cfg["enabled"], bool)
-        self.assertEqual(set(self.cfg["members"]), {"claude", "codex", "deepseek"})
+        self.assertEqual(
+            set(self.cfg["members"]),
+            {"agy_worker", "claude", "codex", "deepseek", "aws_quick", "grok", "doubao", "codebuddy"},
+        )
         self.assertEqual(set(self.cfg["task_kinds"]), {"planning", "doc_review", "second_opinion"})
         for exempt_kind in ("deterministic", "research", "script", "code", "writing"):
             self.assertNotIn(exempt_kind, self.cfg["task_kinds"])

@@ -24,6 +24,10 @@ async def asgi_request(app, method, path, headers, body):
     """Call the installed MCP app directly when the SDK has no httpx extra."""
     messages = []
     received = False
+    if "?" in path:
+        route_path, raw_query = path.split("?", 1)
+    else:
+        route_path, raw_query = path, ""
 
     async def receive():
         nonlocal received
@@ -37,8 +41,8 @@ async def asgi_request(app, method, path, headers, body):
 
     await app({
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
-        "method": method, "path": path, "scheme": "http", "http_version": "1.1",
-        "query_string": b"", "server": ("127.0.0.1", 8765), "client": ("127.0.0.1", 1234),
+        "method": method, "path": route_path, "scheme": "http", "http_version": "1.1",
+        "query_string": raw_query.encode("utf-8"), "server": ("127.0.0.1", 8765), "client": ("127.0.0.1", 1234),
         "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
     }, receive, send)
     start, *parts = messages
@@ -71,6 +75,7 @@ class DashboardTests(unittest.TestCase):
         ):
             guard.start()
             self.addCleanup(guard.stop)
+        os.environ.pop("COWORK_ACTIVE_PM", None)
         self.attempt = budget.begin_dispatch(task_id="demo", member="codex", task_kind="code")
         budget.finish_dispatch(self.attempt, usage={"input_tokens": 20, "cached_input_tokens": 8,
                                                     "output_tokens": 5})
@@ -130,8 +135,14 @@ class DashboardTests(unittest.TestCase):
                 "state", "remaining_ratio", "cap_dimension", "used", "cap",
                 "cooldown_reset_at", "cooldown_recorded_at", "cooldown_reason",
             })
-        self.assertEqual(sum(1 for member in members.values() if member["is_pm"]), 1)
-        self.assertTrue(members[cli.status()["pm"]]["is_pm"])
+        # Without an active claimed session, no static PM fallback is assumed.
+        self.assertIsNone(data["active_pm"])
+        self.assertEqual(sum(1 for member in members.values() if member["is_pm"]), 0)
+        with patch.dict(os.environ, {"COWORK_ACTIVE_PM": "antigravity"}):
+            data_pm = dashboard.build_overview_payload(day=budget.today())
+            members_pm = {member["id"]: member for member in data_pm["members"]}
+            self.assertEqual(sum(1 for member in members_pm.values() if member["is_pm"]), 1)
+            self.assertTrue(members_pm["antigravity"]["is_pm"])
         codex = members["codex"]
         self.assertEqual(codex["today"], {
             "calls": 1, "input_tokens": 20, "cached_input_tokens": 8,
@@ -216,45 +227,49 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(members["claude"]["quota"]["cooldown_reset_at"])
 
     def test_member_quota_low_warning_from_config_and_dynamic_state(self):
-        # Synthetic team config marking codex and deepseek as low quota -> Pill/dashboard get state='low'.
-        team_low = copy.deepcopy(config.load_team())
-        for mid in ("codex", "deepseek"):
-            team_low["members"][mid]["quota_status"] = "low"
-            team_low["members"][mid]["quota_note"] = "测试低额度"
-        with patch.object(config, "load_team", return_value=team_low):
-            data = dashboard.build_overview_payload(day=budget.today())
-            members = {member["id"]: member for member in data["members"]}
-            for mid in ("codex", "deepseek"):
-                self.assertEqual(members[mid]["quota"]["state"], "low")
-                self.assertAlmostEqual(members[mid]["quota"]["remaining_ratio"], 0.2)
-                self.assertIsNone(members[mid]["quota"]["cooldown_reset_at"])
-                self.assertEqual(members[mid]["low_quota"]["source"], "config")
-                self.assertEqual(members[mid]["availability"]["state"], "low_quota")
-                self.assertTrue(members[mid]["availability"]["available"])
-            self.assertEqual(members["grok"]["quota"]["state"], "available")
-            self.assertIsNone(members["grok"]["low_quota"])
+        # Production config/team.json does not hardcode static low quota on codex.
+        data = dashboard.build_overview_payload(day=budget.today())
+        members = {member["id"]: member for member in data["members"]}
+        self.assertEqual(members["codex"]["quota"]["state"], "available")
+        self.assertIsNone(members["codex"]["low_quota"])
+        self.assertEqual(members["grok"]["quota"]["state"], "available")
+        self.assertIsNone(members["grok"]["low_quota"])
 
-            # Dynamic low_quota updates overview, availability, and SSE signature; clear restores available.
-            sig_before = dashboard._signature()
-            reset_at = (datetime.now().astimezone() + timedelta(hours=2)).isoformat(timespec="seconds")
-            quota.set_low_quota("grok", "Free 档剩余不多", reset_at=reset_at)
-            sig_after = dashboard._signature()
-            self.assertNotEqual(sig_before, sig_after)
-            data_dyn = dashboard.build_overview_payload(day=budget.today())
-            grok = next(m for m in data_dyn["members"] if m["id"] == "grok")
-            self.assertEqual(grok["quota"]["state"], "low")
-            self.assertAlmostEqual(grok["quota"]["remaining_ratio"], 0.2)
-            self.assertEqual(grok["low_quota"]["source"], "dynamic")
-            self.assertEqual(grok["low_quota"]["reset_at"], reset_at)
-            self.assertEqual(grok["availability"]["available_at"], reset_at)
+        # Static config low quota -> Pill/dashboard get state='low' with source='config'.
+        static_low_team = copy.deepcopy(config.load_team())
+        static_low_team["members"]["codex"]["quota_status"] = "low"
+        static_low_team["members"]["codex"]["quota_note"] = "临时额度偏紧"
+        with patch.object(dashboard.config, "load_team", return_value=static_low_team):
+            data_cfg = dashboard.build_overview_payload(day=budget.today())
+            members_cfg = {member["id"]: member for member in data_cfg["members"]}
+            self.assertEqual(members_cfg["codex"]["quota"]["state"], "low")
+            self.assertAlmostEqual(members_cfg["codex"]["quota"]["remaining_ratio"], 0.2)
+            self.assertIsNone(members_cfg["codex"]["quota"]["cooldown_reset_at"])
+            self.assertEqual(members_cfg["codex"]["low_quota"]["source"], "config")
+            self.assertEqual(members_cfg["codex"]["availability"]["state"], "low_quota")
+            self.assertTrue(members_cfg["codex"]["availability"]["available"])
 
-            # Precedence: cooldown overrides low_quota; clear_low_quota restores grok to available.
-            quota.set_cooldown("codex", reset_at, reason="已撞限")
-            quota.clear_low_quota("grok")
-            data_final = dashboard.build_overview_payload(day=budget.today())
-            by_id = {m["id"]: m for m in data_final["members"]}
-            self.assertEqual(by_id["codex"]["quota"]["state"], "cooldown")
-            self.assertEqual(by_id["grok"]["quota"]["state"], "available")
+        # Dynamic low_quota updates overview, availability, and SSE signature; clear restores available.
+        sig_before = dashboard._signature()
+        reset_at = (datetime.now().astimezone() + timedelta(hours=2)).isoformat(timespec="seconds")
+        quota.set_low_quota("grok", "Free 档剩余不多", reset_at=reset_at)
+        sig_after = dashboard._signature()
+        self.assertNotEqual(sig_before, sig_after)
+        data_dyn = dashboard.build_overview_payload(day=budget.today())
+        grok = next(m for m in data_dyn["members"] if m["id"] == "grok")
+        self.assertEqual(grok["quota"]["state"], "low")
+        self.assertAlmostEqual(grok["quota"]["remaining_ratio"], 0.2)
+        self.assertEqual(grok["low_quota"]["source"], "dynamic")
+        self.assertEqual(grok["low_quota"]["reset_at"], reset_at)
+        self.assertEqual(grok["availability"]["available_at"], reset_at)
+
+        # Precedence: cooldown overrides low_quota; clear_low_quota restores grok to available.
+        quota.set_cooldown("codex", reset_at, reason="已撞限")
+        quota.clear_low_quota("grok")
+        data_final = dashboard.build_overview_payload(day=budget.today())
+        by_id = {m["id"]: m for m in data_final["members"]}
+        self.assertEqual(by_id["codex"]["quota"]["state"], "cooldown")
+        self.assertEqual(by_id["grok"]["quota"]["state"], "available")
 
     def test_bad_task_ids_and_symlinks(self):
         for value in ("../x", "a/b", ".", "", None, "a"*161):
@@ -561,6 +576,22 @@ class DashboardTests(unittest.TestCase):
         html = Path(dashboard.__file__).with_suffix(".html").read_text(encoding="utf-8")
         self.assertNotRegex(html, r"(?i)https?://|@import|<script[^>]+src=|<link[^>]+stylesheet")
         self.assertNotIn("innerHTML", html)
+        for marker in (
+            "history?",
+            'id="historyBar"',
+            'id="rangeButtons"',
+            'id="historyDay"',
+            'id="historyBackToday"',
+            'id="scopeBadge"',
+            'id="trend"',
+            'id="trendGranularity"',
+            'id="trendMetric"',
+            'id="trendChart"',
+            'id="teamScopeLabel"',
+            'id="costTitle"',
+            "historyReqSeq",
+        ):
+            self.assertIn(marker, html)
 
     def test_antigravity_local_transcript_usage_in_overview(self):
         brain_root = self.root / "agy_brain"
@@ -602,3 +633,199 @@ class DashboardTests(unittest.TestCase):
         tl_agy = payload["token_timeline"]["by_member"]["antigravity"]
         self.assertEqual(tl_agy["total_calls"], 2)
         self.assertEqual(tl_agy["total_tokens"], (1000 + 9000 + 500) + (500 + 4500 + 250))
+
+    def _seed_history_ledger(self):
+        today_str = budget.today()
+        today_dt = datetime.strptime(today_str, "%Y-%m-%d").date()
+        d_m1 = (today_dt - timedelta(days=1)).isoformat()
+        d_m3 = (today_dt - timedelta(days=3)).isoformat()
+        events = [
+            # today-3d: measured dispatch with cache + passed acceptance (first pass)
+            {
+                "ts": f"{d_m3}T09:00:00+08:00", "day": d_m3, "attempt_id": "h-a3",
+                "phase": "start", "member": "codex", "worker": "codex_rw",
+                "model": "gpt-5", "task_kind": "code", "task_id": "t-m3",
+                "input_tokens": 100, "output_tokens": 0, "estimated": True, "outcome": "running",
+            },
+            {
+                "ts": f"{d_m3}T09:01:00+08:00", "day": d_m3, "attempt_id": "h-a3",
+                "phase": "finish", "outcome": "ok", "input_tokens": 100,
+                "cached_input_tokens": 40, "uncached_input_tokens": 60,
+                "output_tokens": 20, "estimated": False, "cached": False,
+            },
+            {
+                "ts": f"{d_m3}T09:05:00+08:00", "day": d_m3, "attempt_id": "h-acc3",
+                "phase": "acceptance", "kind": "acceptance", "member": "codex",
+                "task_kind": "code", "outcome": "passed", "task_id": "t-m3",
+                "source_attempt_id": "h-a3",
+            },
+            # today-1d: estimated dispatch without day field (fallback to ts) + cache hit + passed
+            {
+                "ts": f"{d_m1}T11:00:00+08:00", "attempt_id": "h-a1",
+                "phase": "start", "member": "deepseek", "worker": "deepseek_rw",
+                "model": "deepseek-reasoner", "task_kind": "code", "task_id": "t-m1",
+                "input_tokens": 80, "output_tokens": 0, "estimated": True, "outcome": "running",
+            },
+            {
+                "ts": f"{d_m1}T11:02:00+08:00", "attempt_id": "h-a1",
+                "phase": "finish", "outcome": "ok", "input_tokens": 80,
+                "cached_input_tokens": 0, "uncached_input_tokens": 80,
+                "output_tokens": 15, "estimated": True, "cached": False,
+            },
+            {
+                "ts": f"{d_m1}T11:03:00+08:00", "day": d_m1, "attempt_id": "h-cache1",
+                "phase": "finish", "kind": "dispatch", "member": "deepseek",
+                "task_kind": "code", "task_id": "t-m1", "input_tokens": 0,
+                "output_tokens": 0, "cached": True, "outcome": "cache_hit",
+            },
+            {
+                "ts": f"{d_m1}T11:10:00+08:00", "attempt_id": "h-acc1",
+                "phase": "acceptance", "kind": "acceptance", "member": "deepseek",
+                "task_kind": "code", "outcome": "passed", "task_id": "t-m1",
+                "source_attempt_id": "h-a1",
+            },
+        ]
+        with budget.ledger_path().open("a", encoding="utf-8") as fh:
+            for ev in events:
+                fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        return today_str, d_m1, d_m3
+
+    def test_history_payload_ranges_and_drilldown(self):
+        today_str, d_m1, d_m3 = self._seed_history_ledger()
+
+        with patch.object(budget, "ledger_snapshot", wraps=budget.ledger_snapshot) as ledger:
+            today_data = dashboard.build_history_payload(today=today_str)
+        self.assertEqual(ledger.call_count, 1)
+        ledger.assert_called_once_with()
+        self.assertTrue(today_data["ok"] and today_data["generated_at"])
+        self.assertEqual(today_data["scope"], {
+            "mode": "today",
+            "day": today_str,
+            "label": f"今日 ({today_str})",
+            "start_day": today_str,
+            "end_day": today_str,
+            "day_count": 1,
+            "is_today": True,
+            "today": today_str,
+        })
+        self.assertEqual(today_data["available_days"], [today_str, d_m1, d_m3])
+        self.assertEqual(today_data["available_day_stats"], [
+            {"day": today_str, "calls": 1, "total_tokens": 25},
+            {"day": d_m1, "calls": 1, "total_tokens": 95},
+            {"day": d_m3, "calls": 1, "total_tokens": 120},
+        ])
+        self.assertEqual(today_data["summary"]["totals"]["calls"], 1)
+        self.assertEqual(today_data["summary"]["acceptance"]["failed"], 1)
+        self.assertEqual(today_data["summary"]["acceptance"]["passed"], 0)
+        self.assertEqual(today_data["report"]["total_tasks"], 1)
+        self.assertEqual(today_data["report"]["avg_rework_rounds"], 1.0)
+        selected_today = [item["day"] for item in today_data["daily"] if item["selected"]]
+        self.assertEqual(selected_today, [today_str])
+
+        # day auto-inference and explicit range=day
+        day_data = dashboard.build_history_payload(day=d_m1, today=today_str)
+        self.assertEqual(day_data["scope"]["mode"], "day")
+        self.assertEqual(day_data["scope"]["label"], f"单日 {d_m1}")
+        self.assertFalse(day_data["scope"]["is_today"])
+        self.assertEqual(day_data["summary"]["totals"]["calls"], 1)
+        self.assertEqual(day_data["summary"]["totals"]["estimated_calls"], 1)
+        self.assertEqual(day_data["summary"]["totals"]["cache_hits"], 1)
+        self.assertEqual(day_data["summary"]["acceptance"]["passed"], 1)
+        self.assertEqual(day_data["summary"]["acceptance"]["pass_rate"], 1.0)
+        self.assertEqual(day_data["report"]["first_pass_tasks"], 1)
+        self.assertEqual([item["day"] for item in day_data["daily"] if item["selected"]], [d_m1])
+
+        # 7d range
+        seven_data = dashboard.build_history_payload(range_mode="7d", today=today_str)
+        self.assertEqual(seven_data["scope"]["mode"], "7d")
+        self.assertEqual(seven_data["scope"]["label"], "近 7 天")
+        self.assertEqual(seven_data["scope"]["day_count"], 7)
+        self.assertEqual(len(seven_data["daily"]), 7)
+        self.assertTrue(all(item["selected"] for item in seven_data["daily"]))
+        self.assertEqual(seven_data["summary"]["totals"]["calls"], 3)
+        self.assertEqual(seven_data["summary"]["totals"]["cache_hits"], 1)
+        self.assertEqual(seven_data["summary"]["totals"]["input_tokens"], 200)
+        self.assertEqual(seven_data["summary"]["totals"]["cached_input_tokens"], 48)
+        self.assertEqual(seven_data["summary"]["totals"]["uncached_input_tokens"], 152)
+        self.assertEqual(seven_data["summary"]["totals"]["output_tokens"], 40)
+        self.assertEqual(seven_data["summary"]["acceptance"]["passed"], 2)
+        self.assertEqual(seven_data["summary"]["acceptance"]["failed"], 1)
+        self.assertEqual(seven_data["report"]["total_tasks"], 3)
+        self.assertEqual(seven_data["report"]["passed_tasks"], 2)
+        self.assertEqual(seven_data["report"]["first_pass_tasks"], 2)
+        self.assertEqual(seven_data["report"]["first_pass_rate"], 1.0)
+        self.assertEqual(seven_data["report"]["estimated_calls"], 1)
+
+        # 30d range
+        thirty_data = dashboard.build_history_payload(range_mode="30d", today=today_str)
+        self.assertEqual(thirty_data["scope"]["label"], "近 30 天")
+        self.assertEqual(len(thirty_data["daily"]), 30)
+        self.assertTrue(all(item["selected"] for item in thirty_data["daily"]))
+        self.assertEqual(thirty_data["summary"]["totals"]["calls"], 3)
+
+        # all range
+        all_data = dashboard.build_history_payload(range_mode="all", today=today_str)
+        self.assertEqual(all_data["scope"]["label"], "全部累计")
+        self.assertEqual(all_data["scope"]["start_day"], d_m3)
+        self.assertEqual(all_data["scope"]["end_day"], today_str)
+        self.assertEqual(len(all_data["daily"]), 4)
+        self.assertTrue(all(item["selected"] for item in all_data["daily"]))
+        by_day = {item["day"]: item for item in all_data["daily"]}
+        self.assertEqual(by_day[d_m3]["cache_hit_ratio"], 0.4)
+        self.assertEqual(by_day[d_m3]["total_tokens"], 120)
+        self.assertEqual(by_day[d_m1]["estimated_calls"], 1)
+        self.assertEqual(by_day[today_str]["acceptance_failed"], 1)
+        json.dumps(all_data)
+
+    def test_history_http_route_and_validation(self):
+        today_str, d_m1, _d_m3 = self._seed_history_ledger()
+        from cowork.mcp_server import mcp
+        app = mcp.streamable_http_app()
+        client = None
+        if importlib.util.find_spec("httpx"):
+            from starlette.testclient import TestClient
+            client = TestClient(app, base_url="http://127.0.0.1:8765")
+            self.addCleanup(client.close)
+
+        def request(path, expected=200):
+            headers = {"host": "127.0.0.1:8765"}
+            if client:
+                response = client.request("GET", path, headers=headers, follow_redirects=False)
+                code, fields, content = response.status_code, dict(response.headers.raw), response.content
+            else:
+                code, fields, content = asyncio.run(asgi_request(app, "GET", path, headers, b""))
+            self.assertEqual(code, expected, (path, content[:300]))
+            self.assertEqual(fields.get(b"cache-control"), b"no-store")
+            return json.loads(content)
+
+        default_payload = request("/api/history")
+        self.assertEqual(default_payload["scope"]["mode"], "today")
+        self.assertEqual(default_payload["scope"]["day"], today_str)
+
+        seven_payload = request("/api/history?range=7d")
+        self.assertEqual(seven_payload["scope"]["mode"], "7d")
+        self.assertEqual(seven_payload["summary"]["totals"]["calls"], 3)
+
+        all_payload = request("/api/history?range=all")
+        self.assertEqual(all_payload["scope"]["mode"], "all")
+        self.assertEqual(all_payload["summary"]["totals"]["calls"], 3)
+
+        inferred_day = request(f"/api/history?day={d_m1}")
+        self.assertEqual(inferred_day["scope"]["mode"], "day")
+        self.assertEqual(inferred_day["scope"]["day"], d_m1)
+        self.assertEqual(inferred_day["summary"]["totals"]["calls"], 1)
+
+        explicit_day = request(f"/api/history?range=day&day={d_m1}")
+        self.assertEqual(explicit_day["scope"]["mode"], "day")
+        self.assertEqual(explicit_day["scope"]["day"], d_m1)
+
+        for bad_path in (
+            "/api/history?range=bad",
+            "/api/history?range=day",
+            "/api/history?range=day&day=2026-02-30",
+            "/api/history?range=7d&day=2026-12-23",
+        ):
+            with self.subTest(path=bad_path):
+                err = request(bad_path, expected=400)
+                self.assertFalse(err["ok"])
+                self.assertTrue(err["reason"])

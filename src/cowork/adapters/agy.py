@@ -13,7 +13,9 @@ from .base import (
     strict_resume_error,
 )
 
-AGY_SESSION_DB_PATTERN = ".gemini/antigravity/conversations/*.db"
+# 优先独立 CLI 存储路径，兼容桌面端 Antigravity 会话库。
+AGY_SESSION_DB_PATTERN = ".gemini/antigravity-cli/conversations/*.db"
+AGY_SESSION_DB_LEGACY_PATTERN = ".gemini/antigravity/conversations/*.db"
 
 
 def agy_resume_file(session_id: str, *, sessions=None) -> Path:
@@ -77,7 +79,10 @@ class AgyAdapter(ProviderAdapter):
         )
 
     def uses_model_suffix_effort(self, spec: dict[str, Any]) -> bool:
-        return spec.get("member_id") == "antigravity"
+        return (
+            spec.get("member_id") in ("antigravity", "agy_worker")
+            or (spec.get("session_binding") or {}).get("protocol") == "agy"
+        )
 
     def adjust_effort_selection(
         self, *, spec, cli_cfg, selected, model_meta, flags,
@@ -115,7 +120,24 @@ class AgyAdapter(ProviderAdapter):
     def build_interactive_command(
         self, *, executable, meta, cwd, session_id, resume=False, resume_file=None,
     ) -> str:
-        args = [str(executable or "agy"), "--mode", "auto"]
+        meta = meta or {}
+        member_name = str(meta.get("member") or meta.get("worker") or "").strip()
+        mode = str(meta.get("mode") or "").strip()
+        if (
+            member_name in ("agy_ro", "agy_worker", "agy_cli") and mode == "workspace-write"
+        ) or (
+            member_name == "agy_rw" and mode == "read-only"
+        ):
+            raise ValueError(
+                f"AGY 交互接管成员与读写模式冲突，拒绝接管: member={member_name!r}, mode={mode!r}"
+            )
+        if member_name == "antigravity" and mode != "read-only":
+            mode_args = ["--mode", "auto"]
+        elif member_name == "agy_rw" or (not member_name and mode == "workspace-write"):
+            mode_args = ["--mode", "auto", "--sandbox"]
+        else:
+            mode_args = ["--mode", "plan", "--sandbox"]
+        args = [str(executable or "agy"), *mode_args]
         model = meta.get("model")
         effort = meta.get("effective_effort")
         if isinstance(model, str) and model:
@@ -135,13 +157,19 @@ class AgyAdapter(ProviderAdapter):
     ) -> Path | None:
         (sessions or base.sessions_module).validate_session_id(session_id)
         # Only accept the canonical DB for this ID, never a stored path or a WAL/SHM sidecar.
-        home = Path.home()
-        root = home.resolve() / ".gemini" / "antigravity" / "conversations"
-        path = root / f"{session_id}.db"
-        try:
-            return path if path.resolve() == path and path.is_file() else None
-        except (OSError, RuntimeError):
-            return None
+        # Prefer standalone agy CLI dir, then fall back to desktop Antigravity dir.
+        resolved_home = Path.home().resolve()
+        candidates = (
+            resolved_home / ".gemini" / "antigravity-cli" / "conversations" / f"{session_id}.db",
+            resolved_home / ".gemini" / "antigravity" / "conversations" / f"{session_id}.db",
+        )
+        for path in candidates:
+            try:
+                if path.resolve() == path and path.is_file():
+                    return path
+            except (OSError, RuntimeError):
+                continue
+        return None
 
     def find_resume_file(
         self,

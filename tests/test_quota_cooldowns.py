@@ -52,7 +52,7 @@ class QuotaCooldownTests(unittest.TestCase):
         quota.set_cooldown("claude", "2026-12-10T11:00:00+08:00", path=self.path, now=self.now)
         with patch.object(dispatch.quota, "check_available", side_effect=ValueError("冷却拦截")), \
              patch.object(dispatch.subprocess, "run") as run:
-            result = dispatch.dispatch_cli("antigravity", "prompt", reviewer="deepseek", task_kind="code", task_profile="development")
+            result = dispatch.dispatch_cli("agy_rw", "prompt", reviewer="deepseek", task_kind="code", task_profile="development")
             self.assertIn("冷却拦截", result)
             run.assert_not_called()
         with patch.object(dispatch.quota, "check_available", side_effect=ValueError("冷却拦截")), \
@@ -158,6 +158,9 @@ class QuotaCooldownTests(unittest.TestCase):
             self.assertIn("claude", snap["active"])
             self.assertIn("grok", snap["low_quota"])
             # Unified availability reflects precedence: cooldown > low_quota > available.
+            avail_default = quota.member_availability(path=self.path, now=self.now)
+            self.assertEqual(avail_default["codex"]["state"], "available")
+            self.assertEqual(avail_default["gemini_pi"]["state"], "available")
             team_low = __import__("copy").deepcopy(__import__("cowork.config", fromlist=["load_team"]).load_team())
             team_low["members"]["codex"]["quota_status"] = "low"
             team_low["members"]["codex"]["quota_note"] = "低额度示例"
@@ -253,9 +256,8 @@ class QuotaCooldownTests(unittest.TestCase):
     def test_status_exposes_live_routing_and_review_candidates(self):
         from cowork import config
         team_low = __import__("copy").deepcopy(config.load_team())
-        for mid in ("codex", "deepseek"):
-            team_low["members"][mid]["quota_status"] = "low"
-            team_low["members"][mid]["quota_note"] = "测试低额度"
+        team_low["members"]["deepseek"]["quota_status"] = "low"
+        team_low["members"]["deepseek"]["quota_note"] = "测试低额度"
         with patch.object(config, "load_team", return_value=team_low), \
              patch.object(cli, "load_team", return_value=team_low), \
              patch.object(quota, "load_team", return_value=team_low), \
@@ -266,12 +268,12 @@ class QuotaCooldownTests(unittest.TestCase):
             self.assertIn("live_routing", st)
             self.assertIn("live_review_candidates", st)
             so = st["live_routing"]["second_opinion"]
+            self.assertIn("codex_ro", so["available"])
             self.assertIn("aws_quick", so["available"])
             self.assertIn("doubao_ro", so["available"])
             self.assertIn("grok_ro", so["unavailable"])
             self.assertNotIn("grok_ro", so["available"])
             self.assertIn("deepseek_ro", so["low_quota"])
-            self.assertIn("codex_ro", so["low_quota"])
             self.assertEqual(st["live_routing"]["deterministic"]["available"], ["local_script"])
             rev_ids = [item["id"] for item in st["live_review_candidates"]]
             self.assertIn("aws_quick", rev_ids)
@@ -281,6 +283,7 @@ class QuotaCooldownTests(unittest.TestCase):
     def test_fallback_candidates_and_dispatch_cooldown_hint(self):
         with patch.object(quota, "COOLDOWN_FILE", self.path), patch.object(quota, "_now", side_effect=lambda value: value or self.now):
             quota.set_cooldown("grok", "2026-12-10T11:00:00+08:00", reason="usage limit", path=self.path, now=self.now)
+            quota.set_low_quota("deepseek", "测试低额度备选", path=self.path, now=self.now)
             cands = quota.fallback_candidates(
                 "grok_ro",
                 task_kind="second_opinion",
@@ -289,7 +292,7 @@ class QuotaCooldownTests(unittest.TestCase):
                 now=self.now,
             )
             channels = [c["channel"] for c in cands]
-            self.assertEqual(channels[:2], ["aws_quick", "doubao_ro"])
+            self.assertEqual(channels[:3], ["codex_ro", "aws_quick", "doubao_ro"])
             self.assertNotIn("grok_ro", channels)
             self.assertTrue(all(c["family"] not in ("gemini", "grok") for c in cands))
             hint = quota.format_fallback_hint(
@@ -300,6 +303,7 @@ class QuotaCooldownTests(unittest.TestCase):
                 now=self.now,
             )
             self.assertIn("[fallback-candidates]", hint)
+            self.assertIn("codex_ro", hint)
             self.assertIn("aws_quick", hint)
             self.assertIn("doubao_ro", hint)
             self.assertIn("低额度备选", hint)

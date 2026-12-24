@@ -77,24 +77,24 @@ class QuotaSlimmingTests(unittest.TestCase):
             self.assertEqual(logs[0].read_text(encoding="utf-8"), long_text)
 
     def test_pm_self_cli_dispatch_blocked_by_default_but_role_gate_remains_valid(self) -> None:
-        self.enterContext(patch.dict(os.environ, COWORK_ACTIVE_PM="antigravity"))
+        self.enterContext(patch.dict(os.environ, COWORK_ACTIVE_PM="agy_worker"))
         with tempfile.TemporaryDirectory() as tmp:
             ev = Path(tmp) / "auth.md"
             ev.write_text("Maintainer authorized", encoding="utf-8")
-            # Current-session PM authoring via check_role still succeeds
-            role = gate.check_role("antigravity", "deepseek", fallback_reason="quota_tight", fallback_evidence=ev)
+            # Current-session PM fallback authoring via check_role still succeeds with evidence
+            role = gate.check_role("agy_worker", "deepseek", fallback_reason="quota_tight", fallback_evidence=ev)
             self.assertTrue(role["ok"])
             # Spawning agy --print subprocess is blocked unless allow_self_cli=True
             with patch.object(dispatch, "resolve_bin", return_value="/fake/agy"), \
                  patch.object(dispatch.subprocess, "run", return_value=Mock(returncode=0, stdout="ok")) as run:
                 blocked = dispatch.dispatch_cli(
-                    "antigravity", "task", reviewer="deepseek", task_kind="code",
+                    "agy_rw", "task", reviewer="deepseek", task_kind="code",
                     fallback_reason="quota_tight", fallback_evidence=ev, terminal=False,
                 )
                 self.assertIn("PM self-CLI dispatch is blocked", blocked)
                 run.assert_not_called()
                 allowed = dispatch.dispatch_cli(
-                    "antigravity", "task", reviewer="deepseek", task_kind="code",
+                    "agy_rw", "task", reviewer="deepseek", task_kind="code",
                     fallback_reason="quota_tight", fallback_evidence=ev,
                     allow_self_cli=True, terminal=False,
                 )
@@ -107,25 +107,22 @@ class QuotaSlimmingTests(unittest.TestCase):
         self.assertEqual(team["dispatch_limits"]["max_return_chars"], 1500)
         self.assertEqual(
             team["channel_routing"]["research"],
-            ["gemini_pi", "aws_quick", "doubao_ro", "grok_ro", "codebuddy_ro", "deepseek_ro"],
+            ["gemini_pi", "agy_ro", "codex_ro", "aws_quick", "doubao_ro", "grok_ro", "codebuddy_ro", "deepseek_ro"],
         )
         self.assertEqual(
             team["channel_routing"]["doc_review"],
-            ["aws_quick", "doubao_ro", "grok_ro", "deepseek_ro", "codex_ro"],
+            ["codex_ro", "agy_ro", "aws_quick", "doubao_ro", "grok_ro", "deepseek_ro"],
         )
         self.assertEqual(team["channel_routing"]["deterministic"], ["local_script"])
-        team_low = copy.deepcopy(team)
-        for mid in ("deepseek", "codex"):
-            team_low["members"][mid]["quota_status"] = "low"
-            team_low["members"][mid]["quota_note"] = "测试低额度"
-        with patch.object(config, "load_team", return_value=team_low), \
-             patch.object(cli, "load_team", return_value=team_low), \
-             patch.object(quota, "load_team", return_value=team_low):
-            st = cli.status(main_cli="agy", main_session_id="quota-test")
-            self.assertIn("deepseek", st["low_quota_members"])
-            self.assertIn("codex", st["low_quota_members"])
-            self.assertTrue(st["pm_direct_author_enabled"])
-            self.assertFalse(cli.status(main_cli="codex", main_session_id="quota-test")["pm_direct_author_enabled"])
+        self.assertNotEqual(team["members"]["deepseek"].get("quota_status"), "low")
+        self.assertNotEqual(team["members"]["codex"].get("quota_status"), "low")
+        with tempfile.TemporaryDirectory() as qtmp:
+            empty_quota = Path(qtmp) / "quota.json"
+            with patch.object(quota, "COOLDOWN_FILE", empty_quota):
+                st = cli.status(main_cli="antigravity", main_session_id="quota-test")
+                self.assertNotIn("codex", st["low_quota_members"])
+                self.assertFalse(st["pm_direct_author_enabled"])
+                self.assertFalse(cli.status(main_cli="codex", main_session_id="quota-test")["pm_direct_author_enabled"])
 
         with tempfile.TemporaryDirectory() as tmp:
             for idx, mutate in enumerate([

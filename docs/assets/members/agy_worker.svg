@@ -1,0 +1,12 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="96" height="76" viewBox="0 0 96 76" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="agy-worker-cli">
+<rect x="12" y="14" width="72" height="48" rx="10" stroke="#495255" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M12 27H84" stroke="#495255" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="22" cy="20.5" r="2" fill="#495255"/>
+<circle cx="30" cy="20.5" r="2" fill="#495255"/>
+<circle cx="38" cy="20.5" r="2" fill="#495255"/>
+<path d="M26 39L35 45L26 51" stroke="#495255" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M40 51H54" stroke="#495255" stroke-width="2" stroke-linecap="round"/>
+<path d="M62 52C65 40 69 35 72 35C75 35 78 40 79 52" stroke="#495255" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+</svg>

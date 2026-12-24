@@ -64,6 +64,46 @@ header .shell {min-height:60px}
 @media(prefers-reduced-motion:reduce){.blue .dot{animation:none}}
 main.shell {padding-block:20px 40px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 .card {background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);min-width:0}
+#historyBar {padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#historyBar .row {gap:8px;flex-wrap:wrap}
+.seg {display:inline-flex;align-items:center;gap:2px;background:var(--canvas);border:1px solid var(--line);border-radius:9px;padding:2px}
+.seg button {border:none;box-shadow:none;background:transparent;padding:5px 10px;font-size:12px;color:var(--sub);border-radius:7px}
+.seg button:hover {background:var(--hover);color:var(--ink)}
+.seg button[aria-pressed=true] {background:var(--paper);color:var(--blue);font-weight:600;box-shadow:var(--shadow)}
+#historyDay {height:32px;padding:0 10px;font-size:12px;min-width:152px}
+#historyBackToday {height:32px;padding:0 10px;font-size:12px;color:var(--blue);border-color:color-mix(in srgb,var(--blue) 35%,var(--line));background:var(--blue-bg)}
+#historyBackToday:hover {background:var(--hover)}
+#scopeBadge {display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--canvas);border:1px solid var(--line);font-size:12px;color:var(--sub);font-family:var(--mono)}
+#scopeBadge.historic {background:var(--amber-bg);border-color:color-mix(in srgb,var(--amber) 35%,var(--line));color:var(--amber)}
+#trend .section-head {gap:12px;flex-wrap:wrap;padding-bottom:10px}
+.trend-controls {gap:10px;flex-wrap:wrap}
+.trend-meta {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 18px 10px}
+.trend-summary {font-size:12px;color:var(--sub);font-family:var(--mono);background:var(--canvas);border:1px solid var(--line);border-radius:8px;padding:4px 10px;max-width:100%;overflow-wrap:anywhere}
+.trend-summary strong {color:var(--ink);font-family:inherit;font-weight:600;margin-right:6px}
+.trend-plot {padding:4px 18px 16px;position:relative}
+.trend-stage {position:relative;height:178px;display:flex;align-items:stretch;padding-left:52px;padding-bottom:24px}
+.trend-grid {position:absolute;inset:0 0 24px 0;pointer-events:none}
+.trend-grid-line {position:absolute;left:52px;right:0;border-top:1px dashed var(--line)}
+.trend-grid-line.base {border-top-style:solid}
+.trend-grid-label {position:absolute;left:0;width:46px;text-align:right;font:11px/1 var(--mono);color:var(--muted);transform:translateY(-50%);white-space:nowrap}
+.trend-bars {position:relative;z-index:1;flex:1;min-width:0;display:flex;align-items:stretch;gap:3px;height:100%}
+.trend-col {flex:1 1 0;min-width:6px;display:flex;flex-direction:column;position:relative}
+.trend-bar-btn {appearance:none;border:1px solid transparent;border-radius:6px;box-shadow:none;background:transparent;padding:0 1px;width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;position:relative;cursor:pointer}
+.trend-bar-btn:hover {background:var(--hover)}
+.trend-bar-btn:focus-visible {outline:2px solid var(--blue);outline-offset:1px;z-index:2}
+.trend-bar-btn.selected {background:color-mix(in srgb,var(--blue) 9%,transparent);border-color:color-mix(in srgb,var(--blue) 45%,transparent)}
+.trend-bar-btn.selected::after {content:"";position:absolute;bottom:-22px;left:50%;transform:translateX(-50%);width:5px;height:5px;border-radius:50%;background:var(--blue)}
+.trend-stack {width:min(24px,78%);min-width:4px;display:flex;flex-direction:column-reverse;justify-content:flex-start;border-radius:4px 4px 1px 1px;overflow:hidden}
+.trend-pair {width:min(26px,84%);min-width:6px;height:100%;display:flex;align-items:flex-end;justify-content:center;gap:2px}
+.trend-pair .trend-seg {flex:1;min-width:2px;max-width:10px;border-radius:3px 3px 0 0}
+.trend-seg {display:block;width:100%;background:var(--fg)}
+.trend-x {position:absolute;top:calc(100% + 5px);left:50%;transform:translateX(-50%);font:10px/1.2 var(--mono);color:var(--muted);white-space:nowrap;pointer-events:none}
+.trend-bar-btn.selected .trend-x {color:var(--blue);font-weight:600}
+.trend-empty {position:absolute;inset:0 0 24px 52px;display:grid;place-items:center;color:var(--muted);font-size:13px}
+.trend-dot-blue {--fg:var(--blue)}
+.trend-dot-cyan {--fg:var(--cyan)}
+.trend-dot-amber {--fg:var(--amber)}
+.trend-dot-green {--fg:var(--green)}
 #metrics,.workspace,.side {display:grid;gap:16px}
 #metrics {grid-template-columns:repeat(4,minmax(0,1fr))}
 .kpi {padding:15px 18px}
@@ -186,6 +226,16 @@ dialog::backdrop {background:rgba(15,23,42,.34)}
   #board td[data-label]::before {content:attr(data-label);display:block;color:var(--muted);font-size:11px}
   #board .section-head > .row {flex-wrap:wrap;width:100%}
   #board .section-head > .row select,#board .section-head > .row input[type=search] {flex:1 1 140px;width:auto;min-width:0}
+  #historyBar {padding:10px}
+  #historyDay {flex:1 1 140px;min-width:0}
+  #scopeBadge {font-size:11px}
+  .trend-meta,.trend-plot {padding-inline:12px}
+  .trend-stage {padding-left:42px;height:164px}
+  .trend-grid-line {left:42px}
+  .trend-grid-label {width:38px;font-size:10px}
+  .trend-empty {left:42px}
+  .trend-bars {gap:1px}
+  .trend-x {font-size:9px}
 }
 </style>
 </head>
@@ -203,7 +253,46 @@ dialog::backdrop {background:rgba(15,23,42,.34)}
   </nav>
 </div></header>
 <main class="shell">
+  <section id="historyBar" class="card" aria-label="统计周期筛选">
+    <div class="row">
+      <div class="seg" id="rangeButtons" role="group" aria-label="快捷时间范围">
+        <button type="button" data-range="today" aria-pressed="true">今日</button>
+        <button type="button" data-range="7d" aria-pressed="false">近 7 天</button>
+        <button type="button" data-range="30d" aria-pressed="false">近 30 天</button>
+        <button type="button" data-range="all" aria-pressed="false">全部累计</button>
+      </div>
+      <select id="historyDay" aria-label="选择历史日期"><option value="">按日下钻…</option></select>
+      <button type="button" id="historyBackToday" hidden>返回今日</button>
+    </div>
+    <span id="scopeBadge">统计口径：今日</span>
+  </section>
   <section id="metrics" aria-label="关键指标"></section>
+  <section id="trend" class="card" aria-label="历史趋势">
+    <div class="between section-head">
+      <div class="row wrap">
+        <h2 data-icon="bars">历史趋势</h2>
+        <small id="trendHint">点击任意柱条可下钻当日明细</small>
+      </div>
+      <div class="row trend-controls">
+        <div class="seg" id="trendGranularity" role="group" aria-label="时间粒度">
+          <button type="button" data-granularity="daily" aria-pressed="true">按日趋势</button>
+          <button type="button" data-granularity="hourly" aria-pressed="false">近 24h</button>
+        </div>
+        <div class="seg" id="trendMetric" role="group" aria-label="趋势指标">
+          <button type="button" data-metric="tokens" aria-pressed="true">Token 消耗</button>
+          <button type="button" data-metric="calls" aria-pressed="false">调用次数</button>
+          <button type="button" data-metric="quality" aria-pressed="false">交付质量</button>
+        </div>
+      </div>
+    </div>
+    <div class="trend-meta">
+      <div class="row wrap" id="trendLegend"></div>
+      <div class="trend-summary" id="trendSummary" aria-live="polite">正在加载趋势数据…</div>
+    </div>
+    <div class="trend-plot">
+      <div class="trend-stage" id="trendChart"></div>
+    </div>
+  </section>
   <div class="workspace">
     <section class="card left">
       <div class="between section-head">
@@ -226,13 +315,13 @@ dialog::backdrop {background:rgba(15,23,42,.34)}
     </section>
     <div class="side">
       <section class="card">
-        <div class="between section-head"><h2 data-icon="team">团队健康</h2><small>今日通过率与调用</small></div>
+        <div class="between section-head"><h2 data-icon="team">团队健康</h2><small id="teamScopeLabel">今日通过率与调用</small></div>
         <table class="team"><thead><tr><th>成员 / 家族</th><th>状态</th><th>通过率</th><th>调用</th></tr></thead>
           <tbody id="members"></tbody></table>
       </section>
       <section class="card">
         <div class="between section-head wrap">
-          <h2 data-icon="bars">今日消耗</h2>
+          <h2 data-icon="bars"><span id="costTitle">今日消耗</span></h2>
           <div class="row"><span class="key blue">净输入</span><span class="key cyan">缓存读</span><span class="key amber">输出</span></div>
         </div>
         <div id="cost"></div>
@@ -316,7 +405,123 @@ const fmt = n => n == null ? '—' : n.toLocaleString('en-US');
 const pct = n => n == null ? '—' : (100*n).toFixed(1)+'%';
 const sum = xs => xs.reduce((a,b)=>a+b,0);
 let data, filter='all', names=new Map(), toastTimer;
+let historyData=null, historyState={mode:'today', day:null}, historyReqSeq=0, historyInFlight=false, historyPendingRefresh=false;
+let trendGranularity='daily', trendMetric='tokens', trendHoverItem=null;
 const nameOf = id => names.get(id) || id || '—';
+function fmtCompact(n) {
+  if (n==null) return '—';
+  const v=Number(n);
+  if (!Number.isFinite(v)) return '—';
+  if (v>=1e6) return (v/1e6).toFixed(v>=1e7 ? 1 : 2)+'M';
+  if (v>=1e3) return (v/1e3).toFixed(v>=1e4 ? 0 : 1)+'k';
+  return String(Math.round(v));
+}
+function activeSummary() {
+  return historyData?.summary || data?.budget || {totals:{calls:0,estimated_calls:0}, by_member:{}, acceptance:{passed:0,failed:0,pass_rate:null,by_member:{}}};
+}
+function activeReport() {
+  return historyData?.report || data?.report || {total_tasks:0,passed_tasks:0,first_pass_tasks:0,first_pass_rate:0,avg_rework_rounds:0,total_input_tokens:0,total_uncached_input_tokens:0,total_cached_input_tokens:0,total_output_tokens:0,cache_hit_ratio:0};
+}
+function currentScope() {
+  if (historyData?.scope) return historyData.scope;
+  const today = data?.budget?.day || '';
+  return {mode:'today', day:today, label:'今日'+(today?' ('+today+')':''), start_day:today, end_day:today, day_count:1, is_today:true, today};
+}
+function isDynamicScope() {
+  if (historyState.mode!=='day') return true;
+  const today = historyData?.scope?.today || data?.budget?.day || '';
+  return Boolean(today && historyState.day===today);
+}
+function scopePrefix(s) {
+  if (s.mode==='today') return '今日';
+  if (s.mode==='day') return s.day || '单日';
+  if (s.mode==='7d') return '近 7 天';
+  if (s.mode==='30d') return '近 30 天';
+  return '累计';
+}
+function scopeTitle(s) {
+  if (s.mode==='today') return '今日';
+  if (s.mode==='day') return s.day || '单日';
+  if (s.mode==='7d') return '近 7 天';
+  if (s.mode==='30d') return '近 30 天';
+  return '全部累计';
+}
+function formatScopeBadge(s) {
+  if (s.mode==='today') return '统计口径：今日'+(s.today ? ' ('+s.today+')' : '');
+  if (s.mode==='day') return '统计口径：单日 '+(s.day || '');
+  if (s.mode==='7d') return '统计口径：近 7 天 ('+s.start_day+' ～ '+s.end_day+')';
+  if (s.mode==='30d') return '统计口径：近 30 天 ('+s.start_day+' ～ '+s.end_day+')';
+  return '统计口径：全部累计 ('+s.day_count+' 天)';
+}
+function updateHistoryControls() {
+  const s = currentScope();
+  const activeRange = s.mode==='day' ? '' : s.mode;
+  for (const btn of $('rangeButtons').children) {
+    btn.setAttribute('aria-pressed', btn.dataset.range===activeRange);
+  }
+  const daySelect = $('historyDay');
+  const stats = historyData?.available_day_stats || [];
+  const nextVal = s.mode==='day' ? (s.day || '') : '';
+  const signature = stats.map(d=>d.day+':'+d.calls).join('|');
+  if (daySelect.dataset.sig!==signature) {
+    daySelect.replaceChildren(new Option('按日下钻…',''));
+    for (const item of stats) {
+      daySelect.add(new Option(item.day+' · '+fmt(item.calls)+' 次', item.day));
+    }
+    daySelect.dataset.sig=signature;
+  }
+  daySelect.value = nextVal;
+  $('historyBackToday').hidden = !(s.mode==='day' && !s.is_today);
+  const badgeEl = $('scopeBadge');
+  badgeEl.textContent = formatScopeBadge(s);
+  badgeEl.classList.toggle('historic', s.mode==='day' && !s.is_today);
+}
+async function loadHistory(mode, day, options={}) {
+  const seq = ++historyReqSeq;
+  historyInFlight = true;
+  historyPendingRefresh = false;
+  const query = new URLSearchParams({range: mode});
+  if (mode==='day' && day) query.set('day', day);
+  try {
+    const result = await api('history?'+query.toString());
+    if (seq!==historyReqSeq) return;
+    historyData = result;
+    historyState = {mode: result.scope.mode, day: result.scope.mode==='day' ? result.scope.day : null};
+    trendHoverItem = null;
+    renderScopedViews();
+  } catch (err) {
+    if (seq===historyReqSeq && !options.silent) toast(err.message);
+  } finally {
+    if (seq===historyReqSeq) {
+      historyInFlight = false;
+      if (historyPendingRefresh && isDynamicScope()) {
+        historyPendingRefresh = false;
+        loadHistory(historyState.mode, historyState.day, {silent:true});
+      }
+    }
+  }
+}
+for (const btn of $('rangeButtons').children) {
+  btn.onclick = () => {
+    const mode = btn.dataset.range;
+    historyState = {mode, day:null};
+    loadHistory(mode, null);
+  };
+}
+$('historyDay').onchange = () => {
+  const day = $('historyDay').value;
+  if (!day) {
+    historyState = {mode:'today', day:null};
+    loadHistory('today', null);
+    return;
+  }
+  historyState = {mode:'day', day};
+  loadHistory('day', day);
+};
+$('historyBackToday').onclick = () => {
+  historyState = {mode:'today', day:null};
+  loadHistory('today', null);
+};
 function toast(message) {
   const notice = $('notice');
   clearTimeout(toastTimer);
@@ -369,19 +574,209 @@ function runStatus(run) {
   return run.status==='completed' && (!run.outcome || run.outcome==='ok') ? 'completed' : 'error';
 }
 function metrics() {
-  const {report:r,budget:b,members,runs} = data;
+  if (!data) return;
+  const r=activeReport(), b=activeSummary(), s=currentScope();
+  const {members,runs} = data;
   const paused = members.filter(m=>m.paused).length;
   const enabled = members.filter(m=>!m.paused && !m.cooldown).length;
+  const callsCaption = scopePrefix(s)+'调用 '+fmt(b.totals?.calls || 0)+' 次';
+  const passCaption = r.passed_tasks
+    ? '首次通过 '+r.first_pass_tasks+' / '+r.passed_tasks+' 项交付'
+    : '该时段暂无已验收交付';
   $('pm').textContent = 'PM · '+nameOf(data.active_pm);
   $('metrics').replaceChildren(
-    metric('在途运行',runs.filter(r=>runStatus(r)==='running').length,'今日调用 '+fmt(b.totals.calls)+' 次','pulse','blue'),
-    metric('交付首过率',pct(r.passed_tasks ? r.first_pass_rate : null),
-      '首次通过 '+r.first_pass_tasks+' / '+r.passed_tasks+' 项交付','check','green'),
+    metric('在途运行',runs.filter(run=>runStatus(run)==='running').length,callsCaption,'pulse','blue'),
+    metric('交付首过率',pct(r.passed_tasks ? r.first_pass_rate : null),passCaption,'check','green'),
     metric('综合缓存命中率',pct(r.total_input_tokens ? r.cache_hit_ratio : null),
       '净输入 / 总输入  '+fmt(r.total_uncached_input_tokens)+' / '+fmt(r.total_input_tokens),'layers','cyan'),
-    metric('平均返修轮次',r.total_tasks ? r.avg_rework_rounds.toFixed(2) : '—',
+    metric('平均返修轮次',r.total_tasks ? Number(r.avg_rework_rounds).toFixed(2) : '—',
       enabled+' 可用 · '+paused+' 暂停 · '+(members.length-enabled-paused)+' 冷却','repeat','amber')
   );
+}
+function renderTrendSummary(item) {
+  const box = $('trendSummary');
+  if (item) {
+    if (trendGranularity==='hourly') {
+      box.replaceChildren(
+        el('strong','',item.hour.replace('T',' ')),
+        '调用 '+fmt(item.calls)+' · 净输入 '+fmt(item.uncached)+' · 缓存读 '+fmt(item.cached)+' · 输出 '+fmt(item.output)
+      );
+      return;
+    }
+    const cacheText = item.input_tokens ? pct(item.cache_hit_ratio) : '—';
+    const firstPassText = item.passed_tasks ? pct(item.first_pass_rate) : '—';
+    const reworkText = item.total_tasks ? Number(item.avg_rework_rounds).toFixed(2) : '—';
+    box.replaceChildren(
+      el('strong','',item.day),
+      '调用 '+fmt(item.calls)+' · 净输入 '+fmt(item.uncached_input_tokens)+' · 缓存读 '+fmt(item.cached_input_tokens)+' · 输出 '+fmt(item.output_tokens)+' · 命中率 '+cacheText+' · 首过率 '+firstPassText+' · 返修 '+reworkText
+    );
+    return;
+  }
+  if (trendGranularity==='hourly') {
+    const tl = data?.token_timeline;
+    if (!tl) { box.textContent='等待 24 小时数据…'; return; }
+    box.replaceChildren(
+      el('strong','','近 24 小时汇总'),
+      '调用 '+fmt(tl.total_calls)+' · 总 Token '+fmt(tl.total_tokens)+'（悬停或聚焦柱条查看逐小时明细）'
+    );
+    return;
+  }
+  const s = currentScope(), b = activeSummary(), r = activeReport();
+  const daily = historyData?.daily || [];
+  const single = s.mode==='day' || s.mode==='today' ? daily.find(d=>d.day===(s.day || s.today)) : null;
+  if (single) { renderTrendSummary(single); return; }
+  const cacheText = r.total_input_tokens ? pct(r.cache_hit_ratio) : '—';
+  const firstPassText = r.passed_tasks ? pct(r.first_pass_rate) : '—';
+  const reworkText = r.total_tasks ? Number(r.avg_rework_rounds).toFixed(2) : '—';
+  box.replaceChildren(
+    el('strong','',scopeTitle(s)+'汇总'),
+    '调用 '+fmt(b.totals?.calls || 0)+' · 净输入 '+fmt(r.total_uncached_input_tokens)+' · 缓存读 '+fmt(r.total_cached_input_tokens)+' · 输出 '+fmt(r.total_output_tokens)+' · 命中率 '+cacheText+' · 首过率 '+firstPassText+' · 返修 '+reworkText
+  );
+}
+function renderTrend() {
+  if (!data) return;
+  const isHourly = trendGranularity==='hourly';
+  if (isHourly && trendMetric==='quality') trendMetric='tokens';
+  for (const btn of $('trendGranularity').children) {
+    btn.setAttribute('aria-pressed', btn.dataset.granularity===trendGranularity);
+  }
+  for (const btn of $('trendMetric').children) {
+    const m = btn.dataset.metric;
+    btn.hidden = isHourly && m==='quality';
+    btn.setAttribute('aria-pressed', m===trendMetric);
+  }
+  $('trendHint').textContent = isHourly
+    ? '近 24 小时逐小时 Token 与调用'
+    : '点击任意柱条可下钻当日明细（再次点击已选单日可返回今日）';
+  const legend = $('trendLegend');
+  if (trendMetric==='tokens') {
+    legend.replaceChildren(el('span','key blue','净输入'), el('span','key cyan','缓存读'), el('span','key amber','输出'));
+  } else if (trendMetric==='calls') {
+    legend.replaceChildren(el('span','key blue','调用次数'));
+  } else {
+    legend.replaceChildren(el('span','key cyan','缓存命中率'), el('span','key green','交付首过率'));
+  }
+  const items = isHourly ? (data.token_timeline?.buckets || []) : (historyData?.daily || []);
+  const stage = $('trendChart');
+  if (!items.length) {
+    stage.replaceChildren(div('trend-empty', isHourly ? '暂无近 24 小时数据' : '暂无历史趋势数据'));
+    renderTrendSummary(null);
+    return;
+  }
+  let maxVal = 0;
+  if (trendMetric==='quality') {
+    maxVal = 1;
+  } else if (trendMetric==='calls') {
+    maxVal = Math.max(0, ...items.map(it=>Number(it.calls || 0)));
+  } else {
+    maxVal = Math.max(0, ...items.map(it=>isHourly
+      ? Number(it.tokens || (Number(it.uncached||0)+Number(it.cached||0)+Number(it.output||0)))
+      : Number(it.total_tokens || 0)));
+  }
+  const grid = div('trend-grid');
+  const maxLabel = trendMetric==='quality' ? '100%' : (maxVal>0 ? fmtCompact(maxVal) : '0');
+  const midLabel = trendMetric==='quality' ? '50%' : (maxVal>0 ? fmtCompact(maxVal/2) : '');
+  for (const [topPct, label, cls] of [[0, maxLabel, ''], [50, midLabel, ''], [100, '0', 'base']]) {
+    const line = div('trend-grid-line'+(cls?' '+cls:''));
+    line.style.top = topPct+'%';
+    grid.append(line);
+    if (label) {
+      const lbl = el('span','trend-grid-label',label);
+      lbl.style.top = topPct+'%';
+      grid.append(lbl);
+    }
+  }
+  const n = items.length;
+  const step = n<=10 ? 1 : (n<=16 ? 2 : (n<=24 ? 4 : 5));
+  const bars = div('trend-bars');
+  const s = currentScope();
+  items.forEach((it, idx)=>{
+    const col = div('trend-col');
+    const btn = el('button','trend-bar-btn');
+    btn.type = 'button';
+    const isSelected = !isHourly && (s.mode==='day' || s.mode==='today') && it.day===(s.day || s.today);
+    if (isSelected) btn.classList.add('selected');
+    btn.setAttribute('aria-pressed', isHourly ? 'false' : String(isSelected));
+    if (isHourly) {
+      btn.setAttribute('aria-label', it.hour.replace('T',' ')+' 调用 '+fmt(it.calls)+' 次 Token '+fmt(it.tokens));
+    } else {
+      btn.setAttribute('aria-label', it.day+' 调用 '+fmt(it.calls)+' 次 Token '+fmt(it.total_tokens));
+    }
+    if (trendMetric==='quality') {
+      const pair = div('trend-pair');
+      const cacheRatio = it.input_tokens ? Math.max(0, Math.min(1, Number(it.cache_hit_ratio || 0))) : 0;
+      const passRatio = it.passed_tasks ? Math.max(0, Math.min(1, Number(it.first_pass_rate || 0))) : 0;
+      const cSeg = el('i','trend-seg cyan');
+      cSeg.style.height = cacheRatio>0 ? Math.max(2, cacheRatio*100)+'%' : '0%';
+      const pSeg = el('i','trend-seg green');
+      pSeg.style.height = passRatio>0 ? Math.max(2, passRatio*100)+'%' : '0%';
+      pair.append(cSeg, pSeg);
+      btn.append(pair);
+    } else if (trendMetric==='calls') {
+      const stack = div('trend-stack');
+      const val = Number(it.calls || 0);
+      const seg = el('i','trend-seg blue');
+      const hPct = maxVal>0 ? (val/maxVal)*100 : 0;
+      seg.style.height = val>0 ? Math.max(2, hPct)+'%' : '0%';
+      stack.style.height = '100%';
+      stack.append(seg);
+      btn.append(stack);
+    } else {
+      const stack = div('trend-stack');
+      const uncached = isHourly ? Number(it.uncached || 0) : Number(it.uncached_input_tokens || 0);
+      const cached = isHourly ? Number(it.cached || 0) : Number(it.cached_input_tokens || 0);
+      const output = isHourly ? Number(it.output || 0) : Number(it.output_tokens || 0);
+      const total = uncached + cached + output;
+      stack.style.height = '100%';
+      if (maxVal>0 && total>0) {
+        for (const [val, color] of [[uncached,'blue'], [cached,'cyan'], [output,'amber']]) {
+          if (val<=0) continue;
+          const seg = el('i','trend-seg '+color);
+          seg.style.height = (val/maxVal)*100+'%';
+          seg.style.minHeight = '1px';
+          stack.append(seg);
+        }
+      }
+      btn.append(stack);
+    }
+    const shortLabel = isHourly ? it.label : it.day.slice(5);
+    const showTick = idx===0 || idx===n-1 || idx%step===0 || (isSelected && s.mode==='day');
+    if (showTick) btn.append(el('span','trend-x',shortLabel));
+    btn.onmouseenter = () => { trendHoverItem = it; renderTrendSummary(it); };
+    btn.onfocus = () => { trendHoverItem = it; renderTrendSummary(it); };
+    btn.onmouseleave = () => { trendHoverItem = null; renderTrendSummary(null); };
+    btn.onblur = () => { trendHoverItem = null; renderTrendSummary(null); };
+    if (!isHourly) {
+      btn.onclick = () => {
+        if (s.mode==='day' && s.day===it.day) {
+          historyState = {mode:'today', day:null};
+          loadHistory('today', null);
+        } else {
+          historyState = {mode:'day', day:it.day};
+          loadHistory('day', it.day);
+        }
+      };
+    }
+    col.append(btn);
+    bars.append(col);
+  });
+  stage.replaceChildren(grid, bars);
+  renderTrendSummary(trendHoverItem);
+}
+for (const btn of $('trendGranularity').children) {
+  btn.onclick = () => {
+    trendGranularity = btn.dataset.granularity;
+    if (trendGranularity==='hourly' && trendMetric==='quality') trendMetric='tokens';
+    trendHoverItem = null;
+    renderTrend();
+  };
+}
+for (const btn of $('trendMetric').children) {
+  btn.onclick = () => {
+    trendMetric = btn.dataset.metric;
+    trendHoverItem = null;
+    renderTrend();
+  };
 }
 function updateTimers() {
   for (const node of document.querySelectorAll('time[data-start]')) {
@@ -450,9 +845,13 @@ function refreshLog() {
 $('console').ontoggle=refreshLog;
 $('pause').onchange=refreshLog;
 function renderTeam() {
-  const {budget:b,members}=data;
+  if (!data) return;
+  const b=activeSummary(), s=currentScope(), {members}=data;
+  const title=scopeTitle(s);
+  $('teamScopeLabel').textContent = title+'通过率与调用';
+  $('costTitle').textContent = title+'消耗';
   const rows=members.map(m=>{
-    const calls=b.by_member[m.id]?.calls || 0, a=b.acceptance.by_member[m.id];
+    const calls=b.by_member?.[m.id]?.calls || 0, a=b.acceptance?.by_member?.[m.id];
     const rate=a && (a.passed+a.failed) ? a.passed/(a.passed+a.failed) : null;
     const qState=m.quota?.state;
     const status=m.paused ? badge('已暂停','')
@@ -468,14 +867,21 @@ function renderTeam() {
     return el('tr','',el('td','',label),el('td','',status),el('td','',pct(rate)),el('td','',fmt(calls)));
   });
   $('members').replaceChildren(...rows);
-  const cost=Object.entries(b.by_member).filter(([,v])=>v.calls).map(([id,v])=>
+  const cost=Object.entries(b.by_member || {}).filter(([,v])=>v.calls).map(([id,v])=>
     [id,[v.uncached_input_tokens,v.cached_input_tokens,v.output_tokens]]);
   cost.sort((a,b)=>sum(b[1])-sum(a[1]));
   const max=cost.length ? sum(cost[0][1]) : 0;
   const bars=cost.map(([id,values])=>div('cost-row',div('between wrap',el('strong','',nameOf(id)),
     el('span','mono',values.map(fmt).join(' / '))),track(values,['blue','cyan','amber'],max)));
-  if (b.totals.estimated_calls) bars.push(small('今日含 '+b.totals.estimated_calls+' 次估算用量'));
-  $('cost').replaceChildren(...(bars.length ? bars : [empty('今日暂无调用')]));
+  if (b.totals?.estimated_calls) bars.push(small(scopePrefix(s)+'含 '+b.totals.estimated_calls+' 次估算用量'));
+  $('cost').replaceChildren(...(bars.length ? bars : [empty(scopePrefix(s)+'暂无调用')]));
+}
+function renderScopedViews() {
+  if (!data) return;
+  updateHistoryControls();
+  metrics();
+  renderTrend();
+  renderTeam();
 }
 function taskRow(task) {
   const open=()=>openTask(task.task_id);
@@ -570,10 +976,9 @@ function render(next) {
   const previous=data;
   data=next;
   names=new Map(data.members.map(m=>[m.id,m.name]));
-  metrics();
+  renderScopedViews();
   renderRuns();
   refreshLog();
-  renderTeam();
   if (JSON.stringify(previous?.board)!==JSON.stringify(data.board)) {
     const select=$('status'), value=select.value;
     select.replaceChildren(new Option('全部状态',''));
@@ -581,6 +986,12 @@ function render(next) {
       select.add(new Option(states[status]?.[0] || status,status,false,value===status));
     }
     renderBoard();
+  }
+  if (!historyData && !historyInFlight) {
+    loadHistory(historyState.mode, historyState.day, {silent:true});
+  } else if (isDynamicScope()) {
+    if (historyInFlight) historyPendingRefresh = true;
+    else loadHistory(historyState.mode, historyState.day, {silent:true});
   }
 }
 function connected(ok) {

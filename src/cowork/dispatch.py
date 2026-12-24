@@ -53,8 +53,8 @@ _REAL_SUBPROCESS_RUN = subprocess.run
 DEFAULT_CWD = str(ROOT)
 DEFAULT_MAX_RETURN_CHARS = 1500
 DEFAULT_CONTEXT_MAX_CHARS = 12000
-WRITE_MEMBERS = frozenset({"claude", "claude_adb", "codex_rw", "deepseek_rw", "antigravity"})
-READ_ONLY_MEMBERS = frozenset({"codex_ro", "deepseek", "deepseek_ro"})
+WRITE_MEMBERS = frozenset({"claude", "claude_adb", "codex_rw", "deepseek_rw", "agy_rw", "grok_rw", "doubao_rw", "codebuddy_rw"})
+READ_ONLY_MEMBERS = frozenset({"codex_ro", "deepseek", "deepseek_ro", "agy_ro", "grok_ro", "doubao_ro", "codebuddy_ro"})
 READ_ONLY_KINDS = frozenset({TaskKind.DOC_REVIEW.value, TaskKind.SECOND_OPINION.value})
 DEEPSEEK_CHANNELS = frozenset({"deepseek_ro", "deepseek_rw"})
 _DEEPSEEK_CHANNEL_MODES = {"deepseek_ro": "read-only", "deepseek_rw": "workspace-write"}
@@ -574,7 +574,7 @@ def _attempt_role(
     source: str | None = None,
 ) -> str:
     if (
-        member in ("codex_ro", "deepseek_ro")
+        member in ("codex_ro", "deepseek_ro", "agy_ro")
         or task_kind in ("doc_review", "second_opinion")
         or source in ("dispatch_deepseek", "codex_review")
     ):
@@ -708,6 +708,7 @@ def _adapter_for_cli_spec(spec: dict[str, Any]) -> Any:
             "claude": "claude",
             "gemini_pi": "pi",
             "antigravity": "agy",
+            "agy_worker": "agy",
             "aws_quick": "quick",
             "grok": "grok",
             "doubao": "doubao",
@@ -1060,7 +1061,7 @@ def validate_cli_dispatch(
     specs = _cli_specs(team)
     if member not in specs:
         raise ValueError(f"不支持的成员: {member}")
-    if specs[member]["member_id"] == resolve_active_pm(team, main_cli=entry):
+    if specs[member]["member_id"] == resolve_active_pm(team, main_cli=entry, required=False):
         # An authorized PM fallback is not a worker assignment, including on resume.
         cfg = dict(specs[member]["cli_cfg"], model_by_task_kind={}, effort_by_task_kind={})
         specs[member] = dict(specs[member], cli_cfg=cfg, is_pm=True)

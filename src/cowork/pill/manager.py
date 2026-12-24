@@ -513,6 +513,8 @@ def _normalize_server_url(raw: str | None) -> str:
 
 
 def _canonical_member_id(raw: str) -> str:
+    if raw in ("agy_ro", "agy_rw", "agy_worker", "agy_cli"):
+        return "agy_worker"
     for suffix in ("_ro", "_rw"):
         if raw.endswith(suffix):
             return raw[: -len(suffix)]
@@ -560,13 +562,16 @@ def _validated_demo_bot(raw: object, flag: str = "--demo-bot") -> str:
     if not isinstance(members, dict) or not members:
         raise ValueError(f"{flag} 团队成员配置为空")
     core_members = {
-        "antigravity", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude",
+        "antigravity", "agy_worker", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude",
     }
     valid_core_members = [
         member_id
         for member_id in core_members
         if isinstance(members.get(member_id), dict)
-        and isinstance(members[member_id].get("cli"), dict)
+        and (
+            isinstance(members[member_id].get("cli"), dict)
+            or (member_id == "antigravity" and not isinstance(members[member_id].get("web"), dict))
+        )
     ]
     if not valid_core_members:
         raise ValueError(f"{flag} 核心成员配置无效")
@@ -580,7 +585,10 @@ def _validated_demo_bot(raw: object, flag: str = "--demo-bot") -> str:
     if (
         canonical not in core_members
         or not isinstance(entry, dict)
-        or not isinstance(entry.get("cli"), dict)
+        or (
+            not isinstance(entry.get("cli"), dict)
+            and not (canonical == "antigravity" and not isinstance(entry.get("web"), dict))
+        )
     ):
         raise ValueError(f"{flag} 仅支持核心 CLI 成员或 all: {raw!r}")
     return canonical

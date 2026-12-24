@@ -150,9 +150,10 @@ def status(main_cli: str | None = None, main_session_id: str | None = None) -> d
     routing_live = quota.live_routing(team, availability=members_availability)
     review_live = quota.live_review_candidates(team, availability=members_availability)
     entry = resolve_main_cli(main_cli, main_session_id)
-    active_pm = resolve_active_pm(team, main_cli=entry)
+    active_pm = resolve_active_pm(team, main_cli=entry, required=False)
     pm_direct_author_enabled = (
-        team.get("policies", {}).get("pm_direct_author_by_main_cli", {}).get(entry) == active_pm
+        bool(active_pm)
+        and team.get("policies", {}).get("pm_direct_author_by_main_cli", {}).get(entry) == active_pm
     )
     avoid_window_members = {
         ident: info["avoid_window"]
@@ -339,6 +340,7 @@ _PM_FALLBACK_ORDER = (
 )
 _CLI_RECOMMEND_NOTES: dict[str, str] = {
     "antigravity": "全局调度、规划与全栈实现",
+    "agy_worker": "AGY 独立执行位（Flash-Lite/Flash/Pro/Ultra 四档精准路由）",
     "claude": "复杂架构设计与深度代码审查",
     "codex": "代码实现、调试与跨家族只读复核",
     "deepseek": "高性价比推理、代码实现与只读复核",
@@ -369,8 +371,12 @@ def _member_cli_installed(ident: str, entry: dict[str, Any], probe: dict[str, An
         if not path and isinstance(fallback, str):
             path = binaries.get(fallback)
         return bool(path), path
-    # Non-CLI web media channels (google_flow / chatgpt_web) rely on ego-browser
-    path = binaries.get("ego-browser")
+    if isinstance(entry.get("web"), dict) or ident != "antigravity":
+        # Non-CLI web media channels (google_flow / chatgpt_web) rely on ego-browser
+        path = binaries.get("ego-browser")
+        return bool(path), path
+    # Desktop App PM (e.g. antigravity) has no CLI subprocess block; infer presence from agy companion CLI
+    path = binaries.get("agy")
     return bool(path), path
 
 
@@ -386,17 +392,19 @@ def scan_local_clis(team: dict[str, Any] | None = None, team_path: Path | None =
 
     for ident, entry in data["members"].items():
         is_cli = isinstance(entry.get("cli"), dict)
+        is_web = isinstance(entry.get("web"), dict) or (not is_cli and ident != "antigravity")
         installed, bin_path = _member_cli_installed(ident, entry, probe)
         if not is_cli:
-            web_channels.append({
-                "id": ident,
-                "name": entry.get("name") or ident,
-                "family": entry.get("family"),
-                "executable": "ego-browser",
-                "installed": installed,
-                "path": bin_path,
-                "in_team": entry.get("hidden") is not True,
-            })
+            if is_web:
+                web_channels.append({
+                    "id": ident,
+                    "name": entry.get("name") or ident,
+                    "family": entry.get("family"),
+                    "executable": "ego-browser",
+                    "installed": installed,
+                    "path": bin_path,
+                    "in_team": entry.get("hidden") is not True,
+                })
             continue
         item = {
             "id": ident,
@@ -423,7 +431,7 @@ def scan_local_clis(team: dict[str, Any] | None = None, team_path: Path | None =
         item["cross_family_complement"] = item.get("family") not in installed_families
 
     return {
-        "pm": data.get("pm"),
+        "pm": resolve_active_pm(data, required=False),
         "installed_clis": installed_clis,
         "recommended_clis": recommended_clis,
         "web_channels": web_channels,
@@ -516,8 +524,10 @@ def init_workspace(
         if canonical_pm in remove_set:
             raise ValueError(f"不能同时 --pm 与 --remove 同一成员: {canonical_pm}")
         pm_entry = updated["members"].get(canonical_pm, {})
-        if not isinstance(pm_entry.get("cli"), dict):
-            raise ValueError(f"--pm 必须指定 CLI 成员，不能是 {canonical_pm}")
+        if isinstance(pm_entry.get("web"), dict) or (
+            not isinstance(pm_entry.get("cli"), dict) and canonical_pm != "antigravity"
+        ):
+            raise ValueError(f"--pm 必须指定 CLI 或桌面端主会话成员，不能是网页媒体渠道 {canonical_pm}")
         if explicit_set is not None:
             explicit_set.add(canonical_pm)
     else:
@@ -525,7 +535,8 @@ def init_workspace(
 
     for ident, entry in updated["members"].items():
         is_cli = isinstance(entry.get("cli"), dict)
-        exe_label = entry["cli"]["executable"] if is_cli else "ego-browser"
+        is_web = isinstance(entry.get("web"), dict) or (not is_cli and ident != "antigravity")
+        exe_label = entry["cli"]["executable"] if is_cli else ("ego-browser" if is_web else "desktop-app")
         installed, bin_path = _member_cli_installed(ident, entry, probe)
 
         reason_str = str(entry.get("paused_reason") or "")
@@ -549,7 +560,7 @@ def init_workspace(
                 entry.pop("paused", None)
                 entry.pop("paused_reason", None)
                 entry.pop("hidden", None)
-            elif is_cli:
+            elif is_cli or not is_web:
                 entry["paused"] = True
                 entry["hidden"] = True
                 if not was_manually_paused:
@@ -591,13 +602,13 @@ def init_workspace(
     enabled_cli_ids = [item["id"] for item in enabled if item["is_cli"]]
     if not enabled_cli_ids:
         if remove_set:
-            raise ValueError("至少需要保留 1 个已启用的 CLI 成员作为团队 PM，不能移除最后一个可用成员。")
+            raise ValueError("至少需要保留 1 个已启用的 CLI 成员，不能移除最后一个可用成员。")
         return {
             "ok": True,
             "dry_run": dry_run,
             "changed": False,
             "config": str(target_path),
-            "pm": team.get("pm"),
+            "pm": resolve_active_pm(team, required=False),
             "detected_cli_count": len(detected_cli_ids),
             "installed_clis": scan["installed_clis"],
             "recommended_clis": scan["recommended_clis"],
@@ -608,21 +619,16 @@ def init_workspace(
             "warning": "未检测到任何已安装的成员 CLI，已保持现有配置不变。请先安装至少一个 CLI 后重新运行 `python3 -B manage.py init`。",
         }
 
-    chosen_pm = updated.get("pm")
-    if canonical_pm is not None:
-        updated["pm"] = canonical_pm
-        chosen_pm = canonical_pm
-    else:
-        cur_entry = updated["members"].get(str(chosen_pm), {})
-        if cur_entry.get("hidden") is True or cur_entry.get("paused") is True:
-            for candidate in _PM_FALLBACK_ORDER:
-                if candidate in enabled_cli_ids:
-                    updated["pm"] = candidate
-                    chosen_pm = candidate
-                    break
-            else:
-                updated["pm"] = enabled_cli_ids[0]
-                chosen_pm = enabled_cli_ids[0]
+    # No static "pm" fallback in team.json; PM is always bound dynamically via sessions claim / COWORK_ACTIVE_PM.
+    updated.pop("pm", None)
+    chosen_pm = canonical_pm or resolve_active_pm(updated, required=False)
+    if chosen_pm is None or updated["members"].get(str(chosen_pm), {}).get("hidden") is True or updated["members"].get(str(chosen_pm), {}).get("paused") is True:
+        for candidate in _PM_FALLBACK_ORDER:
+            if candidate in enabled_cli_ids:
+                chosen_pm = candidate
+                break
+        else:
+            chosen_pm = enabled_cli_ids[0]
 
     changed = updated != team
     if changed and not dry_run:
@@ -1664,7 +1670,7 @@ def guide_payload() -> dict[str, Any]:
     return {
         "ok": True,
         "guide": guide,
-        "team": {"pm": resolve_active_pm(team), "members": members},
+        "team": {"pm": resolve_active_pm(team, required=False), "members": members},
         "project_registry": {
             "path": registry_path,
             "projects": registry_items,

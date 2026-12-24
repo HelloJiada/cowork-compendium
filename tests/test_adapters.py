@@ -302,66 +302,66 @@ class HeadlessCommandTests(AdapterTestBase):
 
     def test_agy_headless_effort_suffix_and_resume(self):
         command, meta = self.build(
-            "agy", "antigravity", "PROMPT", task_kind="code", task_profile="development",
+            "agy", "agy_rw", "PROMPT", task_kind="code", task_profile="development",
         )
         dispatched, _ = dispatch.build_cli_command(
-            "antigravity", "PROMPT", "/fake/bin", team=self.team, _specs=self.specs,
+            "agy_rw", "PROMPT", "/fake/bin", team=self.team, _specs=self.specs,
             task_kind="code", task_profile="development",
         )
         self.assertEqual(command, dispatched)
-        self.assertEqual(command[:3], ["/fake/bin", "--print", "PROMPT"])
+        self.assertEqual(command[:6], ["/fake/bin", "--mode", "auto", "--sandbox", "--print", "PROMPT"])
         self.assertNotIn("--effort", command)
         self.assertTrue(meta["model"].endswith("-" + meta["effective_effort"]))
         self.assertEqual(command[-2:], ["--model", "gemini-2.5-flash-medium"])
 
         cid = "55555555-5555-4555-8555-555555555555"
         resumed, _ = self.build(
-            "agy", "antigravity", "PROMPT", task_kind="code", task_profile="development",
+            "agy", "agy_rw", "PROMPT", task_kind="code", task_profile="development",
             session={"protocol": "agy", "resume_session_id": cid},
         )
         self.assertEqual(resumed[resumed.index("--conversation") + 1], cid)
         self.assertEqual(resumed[-2:], ["--conversation", cid])
         with self.assertRaises(ValueError):
             self.build(
-                "agy", "antigravity", "PROMPT", task_kind="code", task_profile="development",
+                "agy", "agy_rw", "PROMPT", task_kind="code", task_profile="development",
                 session={"protocol": "agy", "resume_session_id": "bad/id"},
             )
 
     def test_deepseek_headless_command_and_modes(self):
         adapter = get_adapter("deepseek")
         deepseek_team = json.loads(json.dumps(self.team))
-        deepseek_team["pm"] = "deepseek"
-        command, meta = adapter.build_headless_command(
-            "/fake/ds", "low", task_kind="code", team=deepseek_team,
-        )
-        dispatched, dispatched_meta = dispatch.build_deepseek_command(
-            "/fake/ds", "low", task_kind="code", team=deepseek_team,
-        )
-        self.assertEqual(command, dispatched)
-        self.assertEqual(meta, dispatched_meta)
-        self.assertEqual(command, [
-            "/fake/ds", "deepseek", "--profile", "headless",
-            "--patch", str(config.DEEPSEEK_PATCH_DIR / "low.yml"),
-            "--permission-mode", "read-only", "--json", "-",
-        ])
-        fallback, _ = adapter.build_deepseek_command("/fake/deepseek", "low", task_kind="code", team=deepseek_team)
-        self.assertEqual(fallback[:2], ["/fake/deepseek", "--profile"])
-        rw, rw_meta = adapter.build_deepseek_command(
-            "/fake/deepseek", "high", task_kind="code", team=deepseek_team,
-            permission_mode="workspace-write",
-        )
-        self.assertEqual(rw_meta["permission_mode"], "workspace-write")
-        self.assertEqual(rw[rw.index("--permission-mode") + 1], "workspace-write")
-        with self.assertRaisesRegex(ValueError, "权限模式"):
-            adapter.build_deepseek_command("/fake/ds", "low", task_kind="code", team=deepseek_team,
-                                      permission_mode="danger-full-access")
-        with self.assertRaisesRegex(ValueError, "思考档"):
-            adapter.build_deepseek_command("/fake/ds", "invalid", task_kind="code", team=deepseek_team)
-        with tempfile.TemporaryDirectory() as other:
-            with self.assertRaisesRegex(ValueError, "补丁"):
-                adapter.build_deepseek_command(
-                    "/fake/ds", "low", task_kind="code", team=deepseek_team, patch_dir=Path(other),
-                )
+        with patch.dict(os.environ, {"COWORK_ACTIVE_PM": "deepseek"}):
+            command, meta = adapter.build_headless_command(
+                "/fake/ds", "low", task_kind="code", team=deepseek_team,
+            )
+            dispatched, dispatched_meta = dispatch.build_deepseek_command(
+                "/fake/ds", "low", task_kind="code", team=deepseek_team,
+            )
+            self.assertEqual(command, dispatched)
+            self.assertEqual(meta, dispatched_meta)
+            self.assertEqual(command, [
+                "/fake/ds", "deepseek", "--profile", "headless",
+                "--patch", str(config.DEEPSEEK_PATCH_DIR / "low.yml"),
+                "--permission-mode", "read-only", "--json", "-",
+            ])
+            fallback, _ = adapter.build_deepseek_command("/fake/deepseek", "low", task_kind="code", team=deepseek_team)
+            self.assertEqual(fallback[:2], ["/fake/deepseek", "--profile"])
+            rw, rw_meta = adapter.build_deepseek_command(
+                "/fake/deepseek", "high", task_kind="code", team=deepseek_team,
+                permission_mode="workspace-write",
+            )
+            self.assertEqual(rw_meta["permission_mode"], "workspace-write")
+            self.assertEqual(rw[rw.index("--permission-mode") + 1], "workspace-write")
+            with self.assertRaisesRegex(ValueError, "权限模式"):
+                adapter.build_deepseek_command("/fake/ds", "low", task_kind="code", team=deepseek_team,
+                                          permission_mode="danger-full-access")
+            with self.assertRaisesRegex(ValueError, "思考档"):
+                adapter.build_deepseek_command("/fake/ds", "invalid", task_kind="code", team=deepseek_team)
+            with tempfile.TemporaryDirectory() as other:
+                with self.assertRaisesRegex(ValueError, "补丁"):
+                    adapter.build_deepseek_command(
+                        "/fake/ds", "low", task_kind="code", team=deepseek_team, patch_dir=Path(other),
+                    )
 
     def test_deepseek_config_helpers_and_instruction(self):
         adapter = get_adapter("deepseek")
@@ -423,7 +423,7 @@ class InteractiveCommandTests(AdapterTestBase):
             "deepseek": {"model": "deepseek-reasoner", "effective_effort": "low"},
             "claude": {"model": "gpt-5", "effective_effort": "medium"},
             "codex": {"model": "gpt-5", "effective_effort": "high"},
-            "agy": {"model": "gemini-2.5-flash-low", "effective_effort": "low"},
+            "agy": {"member": "antigravity", "model": "gemini-2.5-flash-low", "effective_effort": "low"},
         }
         executables = {
             "pi": "/fake/pi", "deepseek": "/fake/ds", "claude": "/fake/claude",
@@ -732,8 +732,8 @@ class DispatchCompatibilityTests(AdapterTestBase):
         self.assertIn("/patched/pi --approve", cmd)
         # build_deepseek_command uses dispatch.load_team when team omitted.
         deepseek_team = json.loads(json.dumps(team))
-        deepseek_team["pm"] = "deepseek"
-        with patch.object(dispatch, "load_team", return_value=deepseek_team) as load:
+        with patch.dict(os.environ, {"COWORK_ACTIVE_PM": "deepseek"}), \
+             patch.object(dispatch, "load_team", return_value=deepseek_team) as load:
             deepseek_cmd, _ = dispatch.build_deepseek_command("/fake/ds", "low", task_kind="code")
         self.assertEqual(load.call_count, 1)
         self.assertIn("--permission-mode", deepseek_cmd)

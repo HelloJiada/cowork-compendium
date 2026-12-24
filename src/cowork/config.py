@@ -36,7 +36,12 @@ def resolve_main_cli(main_cli: str | None, main_session_id: str | None) -> str:
     return identity[0] if identity else ""
 
 
-def resolve_active_pm(team: dict[str, Any] | None = None, *, main_cli: str | None = None) -> str:
+def resolve_active_pm(
+    team: dict[str, Any] | None = None,
+    *,
+    main_cli: str | None = None,
+    required: bool = True,
+) -> str | None:
     team = load_team() if team is None else team
     members = team["members"]
     env_pm = os.environ.get("COWORK_ACTIVE_PM")
@@ -44,22 +49,28 @@ def resolve_active_pm(team: dict[str, Any] | None = None, *, main_cli: str | Non
         if env_pm not in members:
             raise ValueError("active PM must be a known member")
         if members[env_pm].get("paused") is True:
-            raise ValueError(f"active PM {env_pm} is paused")
+            if required:
+                raise ValueError(f"active PM {env_pm} is paused")
+            return None
         return env_pm
-    if main_cli is None:
+    if not main_cli:
         main_cli = resolve_main_cli(None, None)
     mapped = team.get("pm_by_main_cli", {}).get(main_cli)
     if mapped is not None:
         if mapped not in members:
             raise ValueError("active PM must be a known member")
-        if members[mapped].get("paused") is not True:
-            return mapped
-    default_pm = team["pm"]
-    if default_pm not in members:
-        raise ValueError("active PM must be a known member")
-    if members[default_pm].get("paused") is True:
-        raise ValueError(f"active PM {default_pm} is paused")
-    return default_pm
+        if members[mapped].get("paused") is True:
+            if required:
+                raise ValueError(f"active PM {mapped} is paused")
+            return None
+        return mapped
+    if required:
+        raise ValueError(
+            "未声明当前主会话 PM（已取消静态默认兜底）；请先运行 "
+            "`python3 -B manage.py sessions claim --main-cli <cli> --session-id <id>` "
+            "或设置 COWORK_ACTIVE_PM"
+        )
+    return None
 
 
 def _strings(values: Any) -> bool:
@@ -199,11 +210,10 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
             raise ValueError("family must be normalized lowercase")
         if "paused" in member and not isinstance(member["paused"], bool):
             raise ValueError(f"members.{ident}.paused must be a boolean")
-        if "hidden" in member:
-            if not isinstance(member["hidden"], bool):
-                raise ValueError(f"members.{ident}.hidden must be a boolean")
-            if member["hidden"] is True and member.get("paused") is not True:
-                raise ValueError(f"members.{ident}.hidden=true requires paused=true")
+        if "hidden" in member and not isinstance(member["hidden"], bool):
+            raise ValueError(f"members.{ident}.hidden must be a boolean")
+        if member.get("hidden") is True and member.get("paused") is not True:
+            raise ValueError(f"members.{ident}.hidden requires paused=true")
         if "paused_reason" in member:
             reason = member["paused_reason"]
             if not isinstance(reason, str) or not reason.strip():
@@ -306,7 +316,7 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
                             cap = None
                     non_reasoning = cap is not None and not cap.reasoning
                     valid = model in models and (depth is None if non_reasoning else depth in worker)
-                    if valid and ident == "antigravity":
+                    if valid and ident in ("antigravity", "agy_worker"):
                         valid = model.endswith("-" + depth)
                 if not valid:
                     raise ValueError(f"invalid {ident}.cli.task_profiles.{key}")
@@ -351,7 +361,7 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
             _validate_web_config(ident, web_cfg, known_kinds)
     from . import budget as _budget
     _budget.validate_budget_config(data.get("budget"), members)
-    if data.get("pm") not in members:
+    if "pm" in data and data.get("pm") is not None and data.get("pm") not in members:
         raise ValueError("configured PM must be a member")
     policies = data.get("policies")
     if (
@@ -592,6 +602,9 @@ def resolve_web_config(
     model: str | None = None,
     effort: str | None = None,
     fast_mode: bool | None = None,
+    resolution: str | None = None,
+    aspect_ratio: str | None = None,
+    output_count: int | None = None,
     allow_high_effort_override: bool = False,
     team: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -652,7 +665,7 @@ def resolve_web_config(
 
     resolved_fast = web_cfg["fast_mode"] if fast_mode is None else bool(fast_mode)
     ui_effort = web_cfg["ui_effort_map"][selected_effort]
-    return {
+    result = {
         "member": member_id,
         "url": web_cfg["url"],
         "task_kind": task_kind,
@@ -665,6 +678,49 @@ def resolve_web_config(
         "fast_mode": resolved_fast,
         "worker_effort_cap": worker_levels[-1],
     }
+    allowed_res = web_cfg.get("allowed_resolutions")
+    if allowed_res is not None:
+        sel_res = (
+            resolution
+            if resolution is not None
+            else (
+                profile_row.get("resolution")
+                if profile_row is not None and profile_row.get("resolution") is not None
+                else web_cfg.get("default_resolution")
+            )
+        )
+        if sel_res is not None and sel_res not in allowed_res:
+            raise ValueError(f"resolution {sel_res!r} not in {member_id}.web.allowed_resolutions: {allowed_res}")
+        result["resolution"] = sel_res
+    allowed_ar = web_cfg.get("allowed_aspect_ratios")
+    if allowed_ar is not None:
+        sel_ar = (
+            aspect_ratio
+            if aspect_ratio is not None
+            else (
+                profile_row.get("aspect_ratio")
+                if profile_row is not None and profile_row.get("aspect_ratio") is not None
+                else web_cfg.get("default_aspect_ratio")
+            )
+        )
+        if sel_ar is not None and sel_ar not in allowed_ar:
+            raise ValueError(f"aspect_ratio {sel_ar!r} not in {member_id}.web.allowed_aspect_ratios: {allowed_ar}")
+        result["aspect_ratio"] = sel_ar
+    allowed_cnt = web_cfg.get("allowed_output_counts")
+    if allowed_cnt is not None:
+        sel_cnt = (
+            output_count
+            if output_count is not None
+            else (
+                profile_row.get("output_count")
+                if profile_row is not None and profile_row.get("output_count") is not None
+                else web_cfg.get("default_output_count")
+            )
+        )
+        if sel_cnt is not None and sel_cnt not in allowed_cnt:
+            raise ValueError(f"output_count {sel_cnt!r} not in {member_id}.web.allowed_output_counts: {allowed_cnt}")
+        result["output_count"] = sel_cnt
+    return result
 
 
 def resolve_member_id(dispatch_name: str, team: dict[str, Any] | None = None) -> str:

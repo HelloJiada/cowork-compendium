@@ -110,7 +110,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_worker_budget_and_capabilities(self):
         team = config.load_team()
-        for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw', 'antigravity', 'gemini_pi', 'aws_quick', 'grok_ro', 'grok_rw', 'deepseek'):
+        for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw', 'agy_ro', 'agy_rw', 'gemini_pi', 'aws_quick', 'grok_ro', 'grok_rw', 'deepseek'):
             cli = team['members'][config.resolve_member_id(member, team)]['cli']
             def build(**kw):
                 if member == 'deepseek':
@@ -129,7 +129,7 @@ class DispatchTests(unittest.TestCase):
                         self.assertNotIn('--thinking', cmd)
                     else:
                         self.assertEqual(meta['effort'].split()[0], row['effort'])
-                    if member == 'antigravity':
+                    if member in ('agy_ro', 'agy_rw'):
                         self.assertNotIn('--effort', cmd)
                     if non_reasoning:
                         with self.assertRaisesRegex(ValueError, '非推理模型'):
@@ -199,7 +199,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_invalid_prompts_rejected_before_process_or_logs(self):
         with patch.object(dispatch, 'resolve_bin') as resolve, patch.object(dispatch.subprocess, 'run') as run:
-            for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw', 'antigravity'):
+            for member in ('claude', 'claude_adb', 'codex_ro', 'codex_rw', 'agy_ro', 'agy_rw'):
                 for prompt in ('', ' \t ', None, 42, '-flag', '  -flag'):
                     with self.subTest(member=member, prompt=prompt):
                         self.assertIn('[ERROR]', dispatch.dispatch_cli(member, prompt))
@@ -208,7 +208,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_sync_stdin_is_devnull(self):
         team = config.load_team()
-        team['pm'] = 'codex'  # Exercise Claude as a worker without binding a main session.
+        self.enterContext(patch.dict(os.environ, COWORK_ACTIVE_PM='codex'))
         self.enterContext(patch.object(dispatch, 'load_team', return_value=team))
         with patch.object(dispatch, 'resolve_bin', return_value='/fake/claude'), \
              patch.object(dispatch.subprocess, 'run', return_value=Mock(returncode=0, stdout='ok')) as run:
@@ -256,7 +256,7 @@ class DispatchTests(unittest.TestCase):
 
     def test_cli_dispatch_routes_and_logs_effort(self):
         team = config.load_team()
-        team['pm'] = 'codex'  # Exercise Claude as a worker without binding a main session.
+        self.enterContext(patch.dict(os.environ, COWORK_ACTIVE_PM='codex'))
         self.enterContext(patch.object(dispatch, 'load_team', return_value=team))
         with patch.object(dispatch, 'resolve_bin', return_value='/fake/claude'), \
              patch.object(dispatch.subprocess, 'run', return_value=Mock(returncode=0, stdout='ok')) as run, \
@@ -302,8 +302,8 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(command[0], '/fake')
             self.assertEqual(command[-1], 'PROMPT')
             self.assertTrue(metadata['model'])
-        command, metadata = dispatch.build_cli_command('antigravity', 'PROMPT', '/fake', task_profile="development")
-        self.assertEqual(command[:3], ['/fake', '--print', 'PROMPT'])
+        command, metadata = dispatch.build_cli_command('agy_rw', 'PROMPT', '/fake', task_profile="development")
+        self.assertEqual(command[:6], ['/fake', '--mode', 'auto', '--sandbox', '--print', 'PROMPT'])
         self.assertTrue(metadata['model'])
         command, _ = dispatch.build_cli_command(
             'claude', 'prompt', '/fake', task_profile="script",
@@ -316,7 +316,8 @@ class DispatchTests(unittest.TestCase):
 
     def test_dispatch_reuses_loaded_config_specs_and_command(self):
         team = config.load_team()
-        team['pm'] = 'codex'  # Exercise Claude as a worker without binding a main session.
+        self.enterContext(patch.dict(os.environ, COWORK_ACTIVE_PM='codex'))
+        self.enterContext(patch.object(dispatch.sessions, 'get_active_main', return_value=None))
         self.enterContext(patch.object(dispatch, 'load_team', return_value=team))
         completed = Mock(returncode=0, stdout='ok')
         real_specs = dispatch._cli_specs
@@ -424,17 +425,17 @@ class McpAsyncDispatchTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ev = Path(tmp) / 'fallback.md'
             ev.write_text('verified fallback', encoding='utf-8')
-            self.enterContext(patch.dict(os.environ, COWORK_ACTIVE_PM='antigravity'))
+            self.enterContext(patch.dict(os.environ, COWORK_ACTIVE_PM='agy_worker'))
             with patch.object(mcp_server._dispatch, 'resolve_bin', return_value='/fake/agy'), \
                  patch.object(mcp_server._dispatch.subprocess, 'run', return_value=Mock(returncode=0, stdout='ok')):
-                denied_research = await mcp_server.dispatch_cli('antigravity', 'task', task_kind='research')
-                denied_code = await mcp_server.dispatch_cli('antigravity', 'task', reviewer='deepseek', task_kind='code')
+                denied_research = await mcp_server.dispatch_cli('agy_ro', 'task', task_kind='research')
+                denied_code = await mcp_server.dispatch_cli('agy_rw', 'task', reviewer='deepseek', task_kind='code')
                 denied_self = await mcp_server.dispatch_cli(
-                    'antigravity', 'task', reviewer='deepseek', task_kind='code',
+                    'agy_rw', 'task', reviewer='deepseek', task_kind='code',
                     fallback_reason='quota_exhausted', fallback_evidence=str(ev),
                 )
                 allowed = await mcp_server.dispatch_cli(
-                    'antigravity', 'task', reviewer='deepseek', task_kind='code',
+                    'agy_rw', 'task', reviewer='deepseek', task_kind='code',
                     fallback_reason='quota_exhausted', fallback_evidence=str(ev),
                     allow_self_cli=True, terminal=False,
                 )
@@ -800,9 +801,17 @@ class McpControlTests(unittest.TestCase):
             fake_agy = bin_dir / 'agy'
             fake_agy.write_text(
                 '#!/bin/sh\n'
-                'if [ "$2" = "FAIL_NOW" ]; then echo "boom" >&2; exit 2; fi\n'
-                'if [ "$2" = "SLEEP_NOW" ]; then sleep 5; exit 0; fi\n'
-                'echo "REAL_DETACHED_OK:$2"\n',
+                'prompt=""\n'
+                'while [ $# -gt 0 ]; do\n'
+                '  if [ "$1" = "--print" ]; then prompt="$2"; break; fi\n'
+                '  shift\n'
+                'done\n'
+                'case "$prompt" in\n'
+                '  *FAIL_NOW*) echo "boom" >&2; exit 2 ;;\n'
+                '  *SLEEP_NOW*) sleep 5; exit 0 ;;\n'
+                '  *PING*) echo "REAL_DETACHED_OK:PING" ;;\n'
+                '  *) echo "REAL_DETACHED_OK:$prompt" ;;\n'
+                'esac\n',
                 encoding='utf-8',
             )
             fake_agy.chmod(0o755)
@@ -816,7 +825,7 @@ class McpControlTests(unittest.TestCase):
             (root / 'config' / 'team.json').write_text(json.dumps(config.load_team()), encoding='utf-8')
             self.enterContext(patch.object(reviews, '__file__', str(root / 'src' / 'cowork' / 'reviews.py')))
 
-            with patch.dict(os.environ, {'HOME': str(root), 'COWORK_USAGE_FILE': str(root / 'usage.jsonl')}), \
+            with patch.dict(os.environ, {'HOME': str(root), 'COWORK_USAGE_FILE': str(root / 'usage.jsonl'), 'COWORK_ACTIVE_PM': 'antigravity'}), \
                  patch.object(reviews, 'STATE_DIR', state_dir), \
                  patch.object(reviews.quota, 'COOLDOWN_FILE', root / 'quota.json'):
                 # Relative cwd resolves against caller cwd before detached worker starts in src/.
@@ -824,10 +833,9 @@ class McpControlTests(unittest.TestCase):
                 try:
                     os.chdir(root)
                     ok_job = asyncio.run(m.start_cli_job(
-                        'antigravity', 'PING', cwd='.', timeout_sec=30,
+                        'agy_rw', 'PING', cwd='.', timeout_sec=30,
                         reviewer='deepseek', task_kind='code', task_profile="development",
-                        fallback_reason='test_real_detached', fallback_evidence=str(ev),
-                        allow_self_cli=True, terminal=False,
+                        terminal=False,
                     ))
                 finally:
                     os.chdir(old_cwd)
@@ -838,10 +846,9 @@ class McpControlTests(unittest.TestCase):
                 self.assertEqual(Path(ok_res['output_file']).read_text(encoding='utf-8'), 'REAL_DETACHED_OK:PING')
 
                 fail_job = asyncio.run(m.start_cli_job(
-                    'antigravity', 'FAIL_NOW', cwd=str(root), timeout_sec=30,
+                    'agy_rw', 'FAIL_NOW', cwd=str(root), timeout_sec=30,
                     reviewer='deepseek', task_kind='code', task_profile="development",
-                    fallback_reason='test_real_detached', fallback_evidence=str(ev),
-                    allow_self_cli=True, terminal=False,
+                    terminal=False,
                 ))
                 self.assertIn('job_id', fail_job)
                 fail_res = asyncio.run(m.read_job(fail_job['job_id'], wait_sec=10))
@@ -849,10 +856,9 @@ class McpControlTests(unittest.TestCase):
                 self.assertIn('exit=2', fail_res['result'])
 
                 timeout_job = asyncio.run(m.start_cli_job(
-                    'antigravity', 'SLEEP_NOW', cwd=str(root), timeout_sec=1,
+                    'agy_rw', 'SLEEP_NOW', cwd=str(root), timeout_sec=1,
                     reviewer='deepseek', task_kind='code', task_profile="development",
-                    fallback_reason='test_real_detached', fallback_evidence=str(ev),
-                    allow_self_cli=True, terminal=False,
+                    terminal=False,
                 ))
                 self.assertIn('job_id', timeout_job)
                 timeout_res = asyncio.run(m.read_job(timeout_job['job_id'], wait_sec=10))

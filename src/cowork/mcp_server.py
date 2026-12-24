@@ -86,7 +86,7 @@ def recommend_route(member: str, task_kind: str, explicit_effort: str | None = N
 
 @mcp.tool(annotations=_NON_DESTRUCTIVE)
 async def dispatch_cli(
-    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "gemini_pi", "aws_quick", "grok_ro", "grok_rw"],
+    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "agy_ro", "agy_rw", "gemini_pi", "aws_quick", "grok_ro", "grok_rw", "doubao_ro", "doubao_rw", "codebuddy_ro", "codebuddy_rw"],
     prompt: str,
     cwd: str = _dispatch.DEFAULT_CWD,
     timeout_sec: int | None = None,
@@ -158,7 +158,7 @@ async def dispatch_cli(
 
 @mcp.tool(annotations=_NON_DESTRUCTIVE)
 async def start_cli_job(
-    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "antigravity", "gemini_pi", "aws_quick", "grok_ro", "grok_rw"],
+    member: Literal["claude", "claude_adb", "codex_ro", "codex_rw", "deepseek_ro", "deepseek_rw", "agy_ro", "agy_rw", "gemini_pi", "aws_quick", "grok_ro", "grok_rw", "doubao_ro", "doubao_rw", "codebuddy_ro", "codebuddy_rw"],
     prompt: str,
     cwd: str = _dispatch.DEFAULT_CWD,
     timeout_sec: int | None = None,

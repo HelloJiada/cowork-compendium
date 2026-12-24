@@ -34,13 +34,13 @@ QUOTA_PATH = ROOT / 'state/quota_cooldowns.json'
 DEFAULT_OUT = ROOT / 'reports/compendium-visualization.html'
 TEMPLATE = Path(__file__).with_name('compendium.html')
 MERMAID_SCRIPT = 'vendor/mermaid.min.js'
-ORDER = ('claude', 'codex', 'antigravity', 'gemini_pi', 'deepseek', 'aws_quick', 'grok', 'doubao', 'codebuddy')
+ORDER = ('claude', 'codex', 'agy_worker', 'gemini_pi', 'deepseek', 'aws_quick', 'grok', 'doubao', 'codebuddy')
 FAMILY = {
     'gpt': 'GPT', 'gemini': 'Gemini', 'deepseek': 'DeepSeek',
     'aws_quick': 'AWS Quick', 'grok': 'xAI Grok', 'doubao': 'Doubao', 'tencent': 'Tencent',
 }
 ENTRY = {'claude': 'Claude Code', 'codex': 'Codex CLI', 'agy': 'AGY CLI',
-         'antigravity': 'AGY CLI', 'pi': 'Pi CLI', 'gemini.app': 'Gemini.app',
+         'antigravity': 'Antigravity App', 'pi': 'Pi CLI', 'gemini.app': 'Gemini.app',
          'chatgpt': 'ChatGPT', 'deepseek': 'DeepSeek', 'ds': 'DS',
          'aws_quick': 'AWS Quick CLI', 'grok': 'Grok CLI',
          'doubao': 'Doubao CLI', 'codebuddy': 'CodeBuddy CLI'}
@@ -48,7 +48,9 @@ LEVEL = {'minimal': '极低', 'low': '低', 'medium': '中等', 'high': '高',
          'xhigh': '很高', 'max': '最高', 'off': '关闭'}
 TASK = {spec.kind.value: spec.label for spec in TASK_SPECS.values()}
 ROLES = {'claude': '拆单、调度、验收与独立复核', 'codex': '代码实现、调试与复核',
-         'antigravity': '调研、备选实现与复核', 'gemini_pi': '调研、规划、写作与开发',
+         'antigravity': '桌面端 PM 调度、规划与验收',
+         'agy_worker': 'AGY 独立执行位（Flash-Lite/Flash/Pro/Ultra 四模型路由）',
+         'gemini_pi': '调研、规划、写作与开发',
          'deepseek': '调研和复核只读；代码、脚本过门禁后可写工作区',
          'aws_quick': '跨家族只读复核、规划分析与文档写作',
          'grok': '跨家族只读复核、联网快查与备选代码实现',
@@ -139,7 +141,7 @@ def review_pool(team, author, cooldowns=()):
     members = team['members']
     source = members[author]
     allowed = source.get('reviewer_families')
-    candidates = team.get('review_candidates', ['codex', 'deepseek', 'claude', 'antigravity'])
+    candidates = team.get('review_candidates', ['codex', 'deepseek', 'claude', 'agy_worker'])
     return [mid for mid in dict.fromkeys(candidates) if mid in members and mid != author and mid not in cooldowns
             and not members[mid].get('paused') and members[mid]['family'] != source['family']
             and (allowed is None or members[mid]['family'] in allowed)]
@@ -211,7 +213,7 @@ def command(mid, cli):
         if fallback and fallback != executable:
             return f'{fallback}（备用 {executable}）'
         return executable
-    args = {'claude': ' -p', 'codex': ' exec', 'antigravity': ' --print'}.get(mid, '')
+    args = {'claude': ' -p', 'codex': ' exec', 'antigravity': ' --print', 'agy_worker': ' --print'}.get(mid, '')
     return executable + args
 
 
@@ -290,7 +292,7 @@ def tools_view(team, ids, cooldowns):
     web, commands = [], []
     routes = team.get('channel_routing', {})
     for mid, member in team['members'].items():
-        if mid in ids or member.get('hidden') is True or member.get('cli'):
+        if mid in ids or member.get('hidden') is True or member.get('cli') or (mid == 'antigravity' and not member.get('web')):
             continue
         uses = [TASK.get(task, task) + ('首选' if sequence[0] == mid else '可选')
                 for task, sequence in routes.items() if mid in sequence]
@@ -336,7 +338,7 @@ def flow(source, note, extra=''):
 
 
 def collaboration(team, pm, direct):
-    leader = label(name(team['members'][pm]))
+    leader = label(name(team['members'][pm])) if pm in team['members'] else '当前主会话 PM'
     role = '主会话直接主写' if direct else '分派一名主写'
     return flow(f'''
     request([收到需求]) --> clear{{目标和验收明确吗？}}
@@ -526,7 +528,8 @@ def advanced(team, guide, ids, entry, pm, current, total, turns):
         timeout = cli.get('min_timeout_sec')
         configs.append((name(members[mid]), f'{model} · {level}思考深度' + (f' · 最短超时 {timeout} 秒' if timeout else '')))
     entry_label = ENTRY.get(entry, '其他入口' if entry else '未声明')
-    stats = [('当前入口', f'{entry_label} · {name(members[pm])} 担任 PM')]
+    pm_label = f'{name(members[pm])} 担任 PM' if pm in members else '未声明 PM（等待 sessions claim）'
+    stats = [('当前入口', f'{entry_label} · {pm_label}')]
     for mid in ids:
         stats.append((name(members[mid]), f'当前 {current[mid]} / 累计 {total[mid]} 条 · {turns[mid]} 轮'))
     stats.append(('合计', f'当前 {sum(current.values())} / 累计 {sum(total.values())} 条 · {sum(turns.values())} 轮'))
@@ -573,8 +576,8 @@ def render_html(team: dict[str, Any], guide: dict[str, Any], bindings: dict[str,
     ]
     owners = channel_owners(members)
     entry, current, total, turns = session_summary(bindings, owners)
-    pm = resolve_active_pm(team, main_cli=entry)
-    direct = team.get('policies', {}).get('pm_direct_author_by_main_cli', {}).get(entry) == pm
+    pm = resolve_active_pm(team, main_cli=entry, required=False)
+    direct = bool(pm) and team.get('policies', {}).get('pm_direct_author_by_main_cli', {}).get(entry) == pm
     cards, panels = member_views(team, ids, pm, direct, current, total, cooldowns)
     folds = tools_view(team, ids, cooldowns) + mechanisms(team, owners, pm, direct, current, total, turns)
     folds += advanced(team, guide, ids, entry, pm, current, total, turns)

@@ -1031,7 +1031,7 @@ class PillStartStopTests(PillTestBase):
         self.assertEqual(manager._validated_demo_bot(" deepseek_rw "), "deepseek")
         self.assertEqual(manager._validated_demo_bot("codex_ro"), "codex")
         self.assertEqual(manager._validated_demo_bot("ds"), "deepseek")
-        for core in ("antigravity", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude"):
+        for core in ("antigravity", "agy_worker", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude"):
             with self.subTest(core=core):
                 self.assertEqual(manager._validated_demo_bot(core), core)
         for web in ("google_flow", "chatgpt_web"):
@@ -1563,7 +1563,7 @@ class PillSwiftSourceTests(unittest.TestCase):
             ".font(.system(size: 5.5, weight: .semibold))",
             "crownGold.opacity(0.95)",
             "timerSegmentWidth",
-            '"antigravity", "aws_quick", "claude", "codebuddy", "codex", "deepseek", "doubao", "gemini_pi", "grok"',
+            '"antigravity", "agy_worker", "aws_quick", "claude", "codebuddy", "codex", "deepseek", "doubao", "gemini_pi", "grok"',
             "GeminiStarShape",
         )
         for token in required:
@@ -1806,7 +1806,7 @@ class PillSwiftSourceTests(unittest.TestCase):
         assets_dir = ROOT / "src" / "cowork" / "pill" / "assets"
         self.assertIn("fixedSortKey(for:", self.source)
         self.assertNotIn("memberOrderCategory(", self.source)
-        for png in ("antigravity.png", "chatgpt.png", "deepseek.png", "aws_quick.png", "grok.png", "doubao.png", "codebuddy.png", "claude.png"):
+        for png in ("antigravity.png", "agy_worker.png", "chatgpt.png", "deepseek.png", "aws_quick.png", "grok.png", "doubao.png", "codebuddy.png", "claude.png"):
             self.assertTrue((assets_dir / png).is_file(), f"missing asset {png}")
 
     def test_swift_typecheck_when_toolchain_available(self):
@@ -1865,11 +1865,11 @@ class PillSwiftSourceTests(unittest.TestCase):
                 self.assertNotIn(forbidden, source)
         manager_source = (ROOT / "src" / "cowork" / "pill" / "manager.py").read_text(encoding="utf-8")
         self.assertIn(
-            '"antigravity", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude",',
+            '"antigravity", "agy_worker", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude",',
             manager_source,
         )
         swift_whitelist = (
-            '"all", "antigravity", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude"'
+            '"all", "antigravity", "agy_worker", "codex", "deepseek", "gemini_pi", "aws_quick", "grok", "doubao", "codebuddy", "claude"'
         )
         self.assertIn(swift_whitelist, self.source)
 

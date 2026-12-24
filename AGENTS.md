@@ -1,6 +1,6 @@
 # 协作入口
 
-进入本仓库先读 `.agents/skills/code-first-ops/SKILL.md`。以 `python3 -B manage.py status --json` 核对当前 PM。默认 PM 和主会话映射由 `config/team.json` 配置。用户当次要求优先。
+进入本仓库先读 `.agents/skills/code-first-ops/SKILL.md`。实际 PM 完全由当前主会话入口（`sessions claim` / `COWORK_ACTIVE_PM`）按 `pm_by_main_cli` 动态确定，**无静态默认 PM 兜底**（`antigravity` 为桌面端 PM，`agy` 对应独立执行位 `agy_worker`）。PM 严格不直接主写，仅在找不到任何可用执行成员时凭 `fallback_reason + fallback_evidence` 紧急兜底。用户当次要求优先。
 
 - 先明确要交付的结果、现有证据和判定标准。低风险的确定性工作直接做。避免让用户重复确认已经授权的步骤。
 - 团队任务由 PM 用 `python3 -B manage.py pm start --help` 所列字段建卡，已有卡直接续用。PM 自己负责填卡、派单、检查和返修。查实时可用性，参考 team.json 的 channel_routing 分工。主会话不自调，团队产物须独立跨家族复核。

@@ -229,16 +229,16 @@ class TaskSessionInteractiveResumeTests(unittest.TestCase):
         self.home.mkdir()
         self.cwd = str(self.root)
         self.team = config.load_team()
-        self.team["pm"] = "codex"
         self.team["dispatch_prompts"]["member_prefixes"] = {}
         self.session_files: dict[str, Path] = {}
         self.opened_commands: list[str] = []
 
     def test_resume_commands_per_protocol(self):
-        pi_cmd = dispatch._interactive_command(
-            "pi", executable=None, meta={"model": "gemini-pro", "effective_effort": "low"},
-            cwd="/tmp", session_id="sid-1", resume=True,
-        )
+        with patch.object(dispatch, "resolve_bin", return_value="/fake/pi"):
+            pi_cmd = dispatch._interactive_command(
+                "pi", executable=None, meta={"model": "gemini-pro", "effective_effort": "low"},
+                cwd="/tmp", session_id="sid-1", resume=True,
+            )
         self.assertIn("--session-id sid-1", pi_cmd)
         deepseek_cmd = dispatch._interactive_command(
             "deepseek", executable="/fake/ds", meta={"model": "deepseek-reasoner"},

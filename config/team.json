@@ -1,12 +1,11 @@
 {
   "schema_version": 2,
-  "pm": "gemini_pi",
   "pm_by_main_cli": {
     "claude": "claude",
     "codex": "codex",
     "chatgpt": "codex",
-    "agy": "antigravity",
     "antigravity": "antigravity",
+    "agy": "agy_worker",
     "gemini.app": "gemini_pi",
     "pi": "gemini_pi",
     "deepseek": "deepseek",
@@ -18,12 +17,7 @@
   "policies": {
     "require_visible_terminal": false,
     "headless_allowed_members": [],
-    "pm_direct_author_by_main_cli": {
-      "gemini.app": "gemini_pi",
-      "pi": "gemini_pi",
-      "agy": "antigravity",
-      "antigravity": "antigravity"
-    },
+    "pm_direct_author_by_main_cli": {},
     "pm_cannot_author": true,
     "require_cross_family_review": true,
     "block_pm_self_cli_dispatch": true,
@@ -57,14 +51,14 @@
     ]
   },
   "review_candidates": [
+    "codex",
+    "agy_worker",
     "aws_quick",
     "doubao",
     "grok",
-    "codebuddy",
     "deepseek",
-    "codex",
-    "claude",
-    "antigravity"
+    "codebuddy",
+    "claude"
   ],
   "channel_routing": {
     "deterministic": [
@@ -72,6 +66,8 @@
     ],
     "research": [
       "gemini_pi",
+      "agy_ro",
+      "codex_ro",
       "aws_quick",
       "doubao_ro",
       "grok_ro",
@@ -79,40 +75,49 @@
       "deepseek_ro"
     ],
     "planning": [
-      "gemini_pi",
+      "agy_ro",
+      "codex_ro",
       "aws_quick",
+      "gemini_pi",
       "doubao_ro",
       "grok_ro",
       "deepseek_ro"
     ],
     "writing": [
       "gemini_pi",
+      "agy_ro",
       "aws_quick",
       "doubao_ro",
+      "codex_ro",
       "grok_ro",
       "codebuddy_ro"
     ],
     "novel_writing": [
       "gemini_pi",
-      "aws_quick",
+      "agy_ro",
       "doubao_ro",
+      "aws_quick",
       "grok_ro"
     ],
     "doc_review": [
+      "codex_ro",
+      "agy_ro",
       "aws_quick",
       "doubao_ro",
       "grok_ro",
-      "deepseek_ro",
-      "codex_ro"
+      "deepseek_ro"
     ],
     "second_opinion": [
+      "codex_ro",
+      "agy_ro",
       "aws_quick",
       "doubao_ro",
       "grok_ro",
-      "deepseek_ro",
-      "codex_ro"
+      "deepseek_ro"
     ],
     "code": [
+      "agy_rw",
+      "codex_rw",
       "gemini_pi",
       "doubao_rw",
       "grok_rw",
@@ -121,14 +126,16 @@
     ],
     "script": [
       "codebuddy_rw",
+      "agy_rw",
+      "codex_rw",
       "doubao_rw",
       "gemini_pi",
       "grok_rw",
       "deepseek_rw"
     ],
     "image": [
-      "google_flow",
-      "chatgpt_web"
+      "chatgpt_web",
+      "google_flow"
     ],
     "video": [
       "google_flow",
@@ -137,14 +144,20 @@
   },
   "dispatch_prompts": {
     "member_prefixes": {
-      "gemini_pi": "【执行约束】先读完任务卡/材料，优先在有限轮次内产出最小可交付结果（初稿/结论/文件），再做必要核验；只用 pack-context 切片与定向读取，禁止全仓扫描或反复整读大文件；不要自动重试超时/失败任务；如遇工具或网络错误，保留当前会话并明确回报阻塞。仅使用本地文件与 Shell 工具，禁止调用内置网页搜索或代码执行等原生工具。"
+      "gemini_pi": "【执行约束】先读完任务卡/材料，优先在有限轮次内产出最小可交付结果（初稿/结论/文件），再做必要核验；只用 pack-context 切片与定向读取，禁止全仓扫描或反复整读大文件；不要自动重试超时/失败任务；如遇工具或网络错误，保留当前会话并明确回报阻塞。仅使用本地文件与 Shell 工具，禁止调用内置网页搜索或代码执行等原生工具。",
+      "agy_worker": "【执行约束】你运行在无头 agy --print 模式，请直接使用内置基础文件与终端工具（read_file/view_file、edit_file/replace_file_content、write_file、grep_search、run_command）完成任务与测试，严禁调用任何外部 MCP 工具（含 agy-fast / mcp_* / call_mcp_tool），否则会触发无头 MCP 权限拦截。"
     },
     "complex_task_prefix": {
       "enabled": true,
       "members": [
+        "agy_worker",
         "claude",
         "codex",
-        "deepseek"
+        "deepseek",
+        "aws_quick",
+        "grok",
+        "doubao",
+        "codebuddy"
       ],
       "task_kinds": [
         "planning",
@@ -162,194 +175,8 @@
   "members": {
     "antigravity": {
       "name": "Antigravity",
-      "channel": "agy --print",
-      "family": "gemini",
-      "cli": {
-        "executable": "agy",
-        "default_path": "~/.local/bin/agy",
-        "base_args": [
-          "--print"
-        ],
-        "dynamic_model": true,
-        "dynamic_effort": true,
-        "default_model": "gemini-2.5-flash-medium",
-        "allowed_models": [
-          "gemini-2.5-flash-low",
-          "gemini-2.5-flash-medium",
-          "gemini-2.5-pro-medium",
-          "gemini-2.5-pro-high"
-        ],
-        "pm_recommendation": {
-          "model": "gemini-2.5-pro-medium",
-          "effort": "medium"
-        },
-        "model_by_task_kind": {
-          "script": "gemini-2.5-flash-low",
-          "code": "gemini-2.5-flash-medium",
-          "research": "gemini-2.5-flash-medium",
-          "planning": "gemini-2.5-pro-medium",
-          "writing": "gemini-2.5-flash-medium",
-          "novel_writing": "gemini-2.5-flash-medium",
-          "doc_review": "gemini-2.5-pro-medium",
-          "second_opinion": "gemini-2.5-pro-medium"
-        },
-        "default_effort": "medium",
-        "effort_levels": [
-          "low",
-          "medium",
-          "high"
-        ],
-        "effort_by_task_kind": {
-          "script": "low",
-          "code": "medium",
-          "research": "medium",
-          "planning": "medium",
-          "writing": "medium",
-          "novel_writing": "medium",
-          "doc_review": "medium",
-          "second_opinion": "medium"
-        },
-        "always_emit_defaults": true,
-        "session_binding": {
-          "protocol": "agy"
-        },
-        "worker_effort_levels": [
-          "low",
-          "medium",
-          "high"
-        ],
-        "model_roles": {
-          "gemini-2.5-flash-low": "轻量",
-          "gemini-2.5-flash-medium": "日常",
-          "gemini-2.5-pro-medium": "审查与规划",
-          "gemini-2.5-pro-high": "重型攻关"
-        },
-        "task_profiles": {
-          "local": {
-            "label": "固定工作（本地脚本）",
-            "model": null,
-            "effort": null
-          },
-          "copy": {
-            "label": "简单文案",
-            "model": "gemini-2.5-flash-low",
-            "effort": "low"
-          },
-          "extract": {
-            "label": "提取",
-            "model": "gemini-2.5-flash-low",
-            "effort": "low"
-          },
-          "classify": {
-            "label": "分类",
-            "model": "gemini-2.5-flash-low",
-            "effort": "low"
-          },
-          "organize": {
-            "label": "资料整理",
-            "model": "gemini-2.5-flash-low",
-            "effort": "low"
-          },
-          "document": {
-            "label": "文档编写",
-            "model": "gemini-2.5-flash-medium",
-            "effort": "medium"
-          },
-          "script": {
-            "label": "脚本",
-            "model": "gemini-2.5-flash-low",
-            "effort": "low"
-          },
-          "simple_fix": {
-            "label": "简单修复",
-            "model": "gemini-2.5-flash-medium",
-            "effort": "medium"
-          },
-          "research": {
-            "label": "调研",
-            "model": "gemini-2.5-flash-medium",
-            "effort": "medium"
-          },
-          "development": {
-            "label": "常规开发",
-            "model": "gemini-2.5-flash-medium",
-            "effort": "medium"
-          },
-          "screenshot": {
-            "label": "截图识别",
-            "model": "gemini-2.5-flash-low",
-            "effort": "low"
-          },
-          "reconstruction": {
-            "label": "界面还原",
-            "model": "gemini-2.5-flash-medium",
-            "effort": "medium"
-          },
-          "design": {
-            "label": "设计",
-            "model": "gemini-2.5-flash-medium",
-            "effort": "medium"
-          },
-          "visual_acceptance": {
-            "label": "复杂视觉验收",
-            "model": "gemini-2.5-pro-high",
-            "effort": "high"
-          },
-          "requirements": {
-            "label": "需求分析",
-            "model": "gemini-2.5-pro-medium",
-            "effort": "medium"
-          },
-          "technical_plan": {
-            "label": "技术方案",
-            "model": "gemini-2.5-pro-high",
-            "effort": "high"
-          },
-          "code_review": {
-            "label": "代码审查",
-            "model": "gemini-2.5-pro-medium",
-            "effort": "medium"
-          },
-          "debug": {
-            "label": "复杂调试",
-            "model": "gemini-2.5-pro-high",
-            "effort": "high"
-          },
-          "cross_module": {
-            "label": "跨模块开发",
-            "model": "gemini-2.5-pro-high",
-            "effort": "high"
-          },
-          "architecture": {
-            "label": "架构",
-            "model": "gemini-2.5-pro-high",
-            "effort": "high"
-          },
-          "core_review": {
-            "label": "核心与权限审核",
-            "model": "gemini-2.5-pro-high",
-            "effort": "high"
-          },
-          "decision": {
-            "label": "重大决策",
-            "model": "gemini-2.5-pro-high",
-            "effort": "high"
-          },
-          "breakthrough": {
-            "label": "攻关",
-            "model": "gemini-2.5-pro-high",
-            "effort": "high"
-          },
-          "doc_review": {
-            "label": "文档审核",
-            "model": "gemini-2.5-pro-medium",
-            "effort": "medium"
-          }
-        }
-      },
-      "aliases": [
-        "agy"
-      ]
+      "channel": "Antigravity Desktop App（主会话 PM，不经 CLI 子进程派单）",
+      "family": "gemini"
     },
     "claude": {
       "name": "Claude",
@@ -966,7 +793,106 @@
     "google_flow": {
       "name": "Google Flow",
       "channel": "Google Flow",
-      "family": "gemini"
+      "family": "gemini",
+      "web": {
+        "url": "https://flow.google.com/",
+        "default_model": "imagen-4",
+        "allowed_models": [
+          "imagen-3-fast",
+          "imagen-3",
+          "imagen-4",
+          "veo-3-flash"
+        ],
+        "ui_model_labels": {
+          "imagen-3-fast": "Imagen 3 Fast",
+          "imagen-3": "Imagen 3",
+          "imagen-4": "Imagen 4",
+          "veo-3-flash": "Veo 3 Flash"
+        },
+        "model_roles": {
+          "imagen-3-fast": "轻量极速生图",
+          "imagen-3": "标准高清生图",
+          "imagen-4": "旗舰高清生图主力（默认 2K / 高思考 / x1）",
+          "veo-3-flash": "主力视频生成（默认 16:9 / x1）"
+        },
+        "default_effort": "high",
+        "effort_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "worker_effort_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "ui_effort_map": {
+          "low": {
+            "tick": 0,
+            "label": "低"
+          },
+          "medium": {
+            "tick": 1,
+            "label": "中"
+          },
+          "high": {
+            "tick": 2,
+            "label": "高"
+          }
+        },
+        "fast_mode": false,
+        "default_resolution": "2K",
+        "allowed_resolutions": [
+          "1K",
+          "2K"
+        ],
+        "default_aspect_ratio": "1:1",
+        "allowed_aspect_ratios": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "3:4",
+          "4:3"
+        ],
+        "default_output_count": 1,
+        "allowed_output_counts": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "model_by_task_kind": {
+          "image": "imagen-4",
+          "video": "veo-3-flash"
+        },
+        "effort_by_task_kind": {
+          "image": "high",
+          "video": "medium"
+        },
+        "task_profiles": {
+          "image_default": {
+            "label": "默认高清生图（Imagen 4 / 2K / 高思考 / x1）",
+            "model": "imagen-4",
+            "effort": "high",
+            "resolution": "2K",
+            "output_count": 1
+          },
+          "image_draft": {
+            "label": "快速草图（Imagen 3 / 1K / 中思考 / x1）",
+            "model": "imagen-3",
+            "effort": "medium",
+            "resolution": "1K",
+            "output_count": 1
+          },
+          "video_default": {
+            "label": "默认视频生成（Veo 3 Flash / 16:9 / x1）",
+            "model": "veo-3-flash",
+            "effort": "medium",
+            "aspect_ratio": "16:9",
+            "output_count": 1
+          }
+        }
+      }
     },
     "gemini_pi": {
       "name": "Gemini Pi",
@@ -1212,9 +1138,9 @@
           "effort": "high"
         },
         "model_roles": {
-          "quick-fast": "轻量（Fast）",
-          "quick-balanced": "日常（Balanced）",
-          "quick-smart": "深度推理（Smart）"
+          "quick-fast": "轻量（≈ GPT-5.2 级快模，2025.12 截断）",
+          "quick-balanced": "日常（≈ Claude Sonnet 4.5/4.6）",
+          "quick-smart": "深度推理（≈ Claude Opus 4.5/4.6）"
         },
         "model_by_task_kind": {
           "research": "quick-balanced",
@@ -1225,9 +1151,9 @@
           "second_opinion": "quick-smart"
         },
         "effort_by_task_kind": {
-          "research": "low",
+          "research": "medium",
           "planning": "medium",
-          "writing": "low",
+          "writing": "medium",
           "novel_writing": "medium",
           "doc_review": "medium",
           "second_opinion": "medium"
@@ -1261,22 +1187,22 @@
           "document": {
             "label": "文档编写",
             "model": "quick-balanced",
-            "effort": "low"
+            "effort": "medium"
           },
           "script": {
             "label": "脚本",
             "model": "quick-balanced",
-            "effort": "low"
+            "effort": "medium"
           },
           "simple_fix": {
             "label": "简单修复",
             "model": "quick-balanced",
-            "effort": "low"
+            "effort": "medium"
           },
           "research": {
             "label": "调研",
             "model": "quick-balanced",
-            "effort": "low"
+            "effort": "medium"
           },
           "development": {
             "label": "常规开发",
@@ -1367,7 +1293,9 @@
         "gemini",
         "gpt",
         "deepseek",
-        "aws_quick"
+        "aws_quick",
+        "doubao",
+        "tencent"
       ],
       "cli": {
         "executable": "grok",
@@ -1970,6 +1898,232 @@
             "label": "文档审核",
             "model": "hunyuan-turbo-free",
             "effort": "high"
+          }
+        }
+      }
+    },
+    "agy_worker": {
+      "name": "AGY",
+      "aliases": [
+        "agy_cli"
+      ],
+      "channel": "agy --print --output-format json（agy_ro plan+sandbox 只读；agy_rw auto+sandbox 可写，按最佳性价比路由 Flash-Lite / Flash / Pro / Ultra 四模型）",
+      "family": "gemini",
+      "reviewer_families": [
+        "gpt",
+        "deepseek",
+        "aws_quick",
+        "grok",
+        "doubao",
+        "tencent"
+      ],
+      "cli": {
+        "executable": "agy",
+        "default_path": "~/.local/bin/agy",
+        "base_args": [
+          "--mode",
+          "plan",
+          "--sandbox",
+          "--print"
+        ],
+        "variants": {
+          "agy_ro": [
+            "--mode",
+            "plan",
+            "--sandbox",
+            "--print"
+          ],
+          "agy_rw": [
+            "--mode",
+            "auto",
+            "--sandbox",
+            "--print"
+          ]
+        },
+        "dynamic_model": true,
+        "dynamic_effort": true,
+        "default_model": "gemini-2.5-flash-medium",
+        "allowed_models": [
+          "gemini-2.5-flash-lite-low",
+          "gemini-2.5-flash-lite-medium",
+          "gemini-2.5-flash-low",
+          "gemini-2.5-flash-medium",
+          "gemini-2.5-flash-high",
+          "gemini-2.5-pro-medium",
+          "gemini-2.5-pro-high",
+          "gemini-2.5-ultra-medium",
+          "gemini-2.5-ultra-high"
+        ],
+        "pm_recommendation": {
+          "model": "gemini-2.5-ultra-medium",
+          "effort": "medium"
+        },
+        "model_by_task_kind": {
+          "script": "gemini-2.5-flash-lite-low",
+          "code": "gemini-2.5-flash-medium",
+          "research": "gemini-2.5-flash-medium",
+          "planning": "gemini-2.5-pro-medium",
+          "writing": "gemini-2.5-flash-medium",
+          "novel_writing": "gemini-2.5-flash-medium",
+          "doc_review": "gemini-2.5-pro-medium",
+          "second_opinion": "gemini-2.5-pro-medium"
+        },
+        "default_effort": "medium",
+        "effort_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "effort_by_task_kind": {
+          "script": "low",
+          "code": "medium",
+          "research": "medium",
+          "planning": "medium",
+          "writing": "medium",
+          "novel_writing": "medium",
+          "doc_review": "medium",
+          "second_opinion": "medium"
+        },
+        "always_emit_defaults": true,
+        "session_binding": {
+          "protocol": "agy"
+        },
+        "worker_effort_levels": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "model_roles": {
+          "gemini-2.5-flash-lite-low": "极速轻量（机械提取与短脚本）",
+          "gemini-2.5-flash-lite-medium": "轻量快响应",
+          "gemini-2.5-flash-low": "快速常规",
+          "gemini-2.5-flash-medium": "日常主力（常规开发与文档）",
+          "gemini-2.5-flash-high": "高频深度执行",
+          "gemini-2.5-pro-medium": "进阶推理与审查（规划与复核）",
+          "gemini-2.5-pro-high": "跨模块与技术方案",
+          "gemini-2.5-ultra-medium": "复杂调试与关键决策",
+          "gemini-2.5-ultra-high": "硬核架构与攻关"
+        },
+        "task_profiles": {
+          "local": {
+            "label": "固定工作（本地脚本）",
+            "model": null,
+            "effort": null
+          },
+          "copy": {
+            "label": "简单文案",
+            "model": "gemini-2.5-flash-lite-low",
+            "effort": "low"
+          },
+          "extract": {
+            "label": "提取",
+            "model": "gemini-2.5-flash-lite-low",
+            "effort": "low"
+          },
+          "classify": {
+            "label": "分类",
+            "model": "gemini-2.5-flash-lite-low",
+            "effort": "low"
+          },
+          "organize": {
+            "label": "资料整理",
+            "model": "gemini-2.5-flash-lite-low",
+            "effort": "low"
+          },
+          "document": {
+            "label": "文档编写",
+            "model": "gemini-2.5-flash-medium",
+            "effort": "medium"
+          },
+          "script": {
+            "label": "脚本",
+            "model": "gemini-2.5-flash-lite-low",
+            "effort": "low"
+          },
+          "simple_fix": {
+            "label": "简单修复",
+            "model": "gemini-2.5-flash-medium",
+            "effort": "medium"
+          },
+          "research": {
+            "label": "调研",
+            "model": "gemini-2.5-flash-medium",
+            "effort": "medium"
+          },
+          "development": {
+            "label": "常规开发",
+            "model": "gemini-2.5-flash-medium",
+            "effort": "medium"
+          },
+          "screenshot": {
+            "label": "截图识别",
+            "model": "gemini-2.5-flash-lite-low",
+            "effort": "low"
+          },
+          "reconstruction": {
+            "label": "界面还原",
+            "model": "gemini-2.5-flash-medium",
+            "effort": "medium"
+          },
+          "design": {
+            "label": "设计",
+            "model": "gemini-2.5-flash-medium",
+            "effort": "medium"
+          },
+          "visual_acceptance": {
+            "label": "复杂视觉验收",
+            "model": "gemini-2.5-pro-high",
+            "effort": "high"
+          },
+          "requirements": {
+            "label": "需求分析",
+            "model": "gemini-2.5-pro-medium",
+            "effort": "medium"
+          },
+          "technical_plan": {
+            "label": "技术方案",
+            "model": "gemini-2.5-pro-high",
+            "effort": "high"
+          },
+          "code_review": {
+            "label": "代码审查",
+            "model": "gemini-2.5-pro-medium",
+            "effort": "medium"
+          },
+          "debug": {
+            "label": "复杂调试",
+            "model": "gemini-2.5-ultra-medium",
+            "effort": "medium"
+          },
+          "cross_module": {
+            "label": "跨模块开发",
+            "model": "gemini-2.5-pro-high",
+            "effort": "high"
+          },
+          "architecture": {
+            "label": "架构",
+            "model": "gemini-2.5-ultra-high",
+            "effort": "high"
+          },
+          "core_review": {
+            "label": "核心与权限审核",
+            "model": "gemini-2.5-ultra-high",
+            "effort": "high"
+          },
+          "decision": {
+            "label": "重大决策",
+            "model": "gemini-2.5-ultra-medium",
+            "effort": "medium"
+          },
+          "breakthrough": {
+            "label": "攻关",
+            "model": "gemini-2.5-ultra-high",
+            "effort": "high"
+          },
+          "doc_review": {
+            "label": "文档审核",
+            "model": "gemini-2.5-pro-medium",
+            "effort": "medium"
           }
         }
       }

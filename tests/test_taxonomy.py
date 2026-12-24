@@ -110,7 +110,7 @@ class TaxonomyTests(unittest.TestCase):
     def test_novel_writing_uses_text_channel_and_all_members_map_it(self):
         self.assertEqual(gate.check_dispatch(task_kind="novel_writing", channel="local_cli"), {"ok": True})
         team = config.load_team()
-        for ident in ("antigravity", "claude", "codex", "deepseek", "gemini_pi", "aws_quick", "grok"):
+        for ident in ("agy_worker", "claude", "codex", "deepseek", "gemini_pi", "aws_quick", "grok"):
             cli_cfg = team["members"][ident]["cli"]
             with self.subTest(member=ident):
                 self.assertIn("novel_writing", cli_cfg["effort_by_task_kind"])
@@ -118,7 +118,7 @@ class TaxonomyTests(unittest.TestCase):
                     self.assertIn("novel_writing", cli_cfg["model_by_task_kind"])
         self.assertEqual(
             team["channel_routing"]["novel_writing"],
-            ["gemini_pi", "aws_quick", "doubao_ro", "grok_ro"],
+            ["gemini_pi", "agy_ro", "doubao_ro", "aws_quick", "grok_ro"],
         )
 
     def test_taxonomy_cli(self):
@@ -142,18 +142,18 @@ class CapabilityTests(unittest.TestCase):
         team = config.load_team()
         models = set()
         for member in team["members"].values():
-            cli_cfg = member.get("cli") or {}
-            for key in ("fixed_model", "default_model"):
-                if cli_cfg.get(key):
-                    models.add(cli_cfg[key])
-            models.update(cli_cfg.get("allowed_models") or [])
-            models.update((cli_cfg.get("model_by_task_kind") or {}).values())
-            models.update((cli_cfg.get("model_roles") or {}).keys())
-            for key, value in (cli_cfg.get("long_context_models") or {}).items():
-                models.update((key, value))
-            for row in (cli_cfg.get("task_profiles") or {}).values():
-                if row.get("model"):
-                    models.add(row["model"])
+            for channel_cfg in (member.get("cli") or {}, member.get("web") or {}):
+                for key in ("fixed_model", "default_model"):
+                    if channel_cfg.get(key):
+                        models.add(channel_cfg[key])
+                models.update(channel_cfg.get("allowed_models") or [])
+                models.update((channel_cfg.get("model_by_task_kind") or {}).values())
+                models.update((channel_cfg.get("model_roles") or {}).keys())
+                for key, value in (channel_cfg.get("long_context_models") or {}).items():
+                    models.update((key, value))
+                for row in (channel_cfg.get("task_profiles") or {}).values():
+                    if row.get("model"):
+                        models.add(row["model"])
         self.assertEqual(models, set(MODEL_CAPABILITIES))
         for model_id, cap in MODEL_CAPABILITIES.items():
             with self.subTest(model=model_id):
@@ -213,9 +213,9 @@ class CapabilityTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "不支持思考深度"):
             resolve_effort_with_clamp(deepseek, "medium", ("off", "low", "high"))
-        neon = get_model_capability("gemini-pro")
+        pro = get_model_capability("gemini-pro")
         self.assertEqual(
-            resolve_effort_with_clamp(neon, "high", ("minimal", "low", "medium")),
+            resolve_effort_with_clamp(pro, "high", ("minimal", "low", "medium")),
             ("medium", "high"),
         )
 

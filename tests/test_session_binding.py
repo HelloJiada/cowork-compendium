@@ -105,18 +105,18 @@ class SessionIdentityTests(unittest.TestCase):
         self.assertEqual(cmd[-1], "prompt")
 
         cmd, _ = dispatch.build_cli_command(
-            "antigravity", "prompt", "/fake/agy", task_kind="code", task_profile="development",
+            "agy_rw", "prompt", "/fake/agy", task_kind="code", task_profile="development",
             session={"protocol": "agy"},
         )
-        self.assertEqual(cmd[:3], ["/fake/agy", "--print", "prompt"])
+        self.assertEqual(cmd[:6], ["/fake/agy", "--mode", "auto", "--sandbox", "--print", "prompt"])
         self.assertEqual(cmd[-2:], ["--output-format", "json"])
         self.assertNotIn("--conversation", cmd)
 
         cmd, _ = dispatch.build_cli_command(
-            "antigravity", "prompt", "/fake/agy", task_kind="code", task_profile="development",
+            "agy_rw", "prompt", "/fake/agy", task_kind="code", task_profile="development",
             session={"protocol": "agy", "resume_session_id": cid},
         )
-        self.assertEqual(cmd[:3], ["/fake/agy", "--print", "prompt"])
+        self.assertEqual(cmd[:6], ["/fake/agy", "--mode", "auto", "--sandbox", "--print", "prompt"])
         self.assertEqual(cmd[cmd.index("--conversation") + 1], cid)
         self.assertEqual(cmd[-2:], ["--conversation", cid])
 
@@ -374,11 +374,11 @@ class BoundDispatchTests(unittest.TestCase):
         with patch.object(dispatch, "resolve_bin", return_value="/fake/agy"), \
              patch.object(dispatch.subprocess, "run", side_effect=self._agy_run) as run:
             first = dispatch.dispatch_cli(
-                "antigravity", "first", cwd=str(self.project), reviewer="deepseek",
+                "agy_rw", "first", cwd=str(self.project), reviewer="deepseek",
                 task_kind="code", task_profile="development", main_cli="deepseek", main_session_id="agy-main-1", terminal=False,
             )
             second = dispatch.dispatch_cli(
-                "antigravity", "second", cwd=str(self.project), reviewer="deepseek",
+                "agy_rw", "second", cwd=str(self.project), reviewer="deepseek",
                 task_kind="code", task_profile="development", main_cli="deepseek", main_session_id="agy-main-1", terminal=False,
             )
         first_cmd = run.call_args_list[0].args[0]
@@ -391,7 +391,8 @@ class BoundDispatchTests(unittest.TestCase):
             second_cmd[second_cmd.index("--conversation") + 1],
             "55555555-5555-4555-8555-555555555555",
         )
-        self.assertEqual(first_cmd[:3], ["/fake/agy", "--print", "first"])
+        self.assertEqual(first_cmd[:5], ["/fake/agy", "--mode", "auto", "--sandbox", "--print"])
+        self.assertTrue(first_cmd[5].endswith("first"))
         binding = sessions.list_bindings()[0]
         self.assertEqual(binding["session_id"], "55555555-5555-4555-8555-555555555555")
         self.assertEqual(binding["turns"], 2)
@@ -400,7 +401,7 @@ class BoundDispatchTests(unittest.TestCase):
         cases = (
             ("codex_ro", "deepseek", None, self._codex_run, "resume"),
             ("claude", "codex", "deepseek", self._claude_run, "--resume"),
-            ("antigravity", "deepseek", "deepseek", self._agy_run, "--conversation"),
+            ("agy_rw", "deepseek", "deepseek", self._agy_run, "--conversation"),
         )
         home = self.project / "fake-home"
         db = self._agy_db_path(home)
@@ -422,10 +423,10 @@ class BoundDispatchTests(unittest.TestCase):
                 self.assertEqual(run.call_count, 2)
                 self.assertIn(resume_flag, run.call_args.args[0])
                 self.assertIn(sid, run.call_args.args[0])
-                if member == "antigravity":
+                if member == "agy_rw":
                     row = sessions.get_task_session("shared", worker=member)
                     self.assertEqual(
-                        (row["protocol"], row["mode"], row["session_file"]), ("agy", "default", str(db.resolve())),
+                        (row["protocol"], row["mode"], row["session_file"]), ("agy", "workspace-write", str(db.resolve())),
                     )
         self.assertEqual(len(sessions.list_task_sessions(task_id="shared")), 3)
 
@@ -443,10 +444,10 @@ class BoundDispatchTests(unittest.TestCase):
              patch.object(dispatch.subprocess, "run", side_effect=self._agy_run) as run:
             options = dict(cwd=str(self.project), task_kind="code", task_profile="development", reviewer="deepseek",
                            main_cli="deepseek", main_session_id="agy-main", task_id="agy-task", terminal=False)
-            self.assertIn("agy says hi", dispatch.dispatch_cli("antigravity", "start", **options))
-            self.assertIn("找不到 agy 会话 DB", dispatch.dispatch_cli("antigravity", "next", **options))
+            self.assertIn("agy says hi", dispatch.dispatch_cli("agy_rw", "start", **options))
+            self.assertIn("找不到 agy 会话 DB", dispatch.dispatch_cli("agy_rw", "next", **options))
             db.write_bytes(b"SQLite format 3\x00")
-            self.assertIn("文件头无效", dispatch.dispatch_cli("antigravity", "next", **options))
+            self.assertIn("文件头无效", dispatch.dispatch_cli("agy_rw", "next", **options))
             with patch.object(Path, "open", side_effect=PermissionError):
                 with self.assertRaisesRegex(ValueError, "文件头不可读"):
                     dispatch._agy_resume_file(db.stem)
@@ -455,7 +456,7 @@ class BoundDispatchTests(unittest.TestCase):
             with sqlite3.connect(outside) as conn:
                 conn.execute("CREATE TABLE fixture(id INTEGER)")
             db.symlink_to(outside)
-            self.assertIn("找不到 agy 会话 DB", dispatch.dispatch_cli("antigravity", "next", **options))
+            self.assertIn("找不到 agy 会话 DB", dispatch.dispatch_cli("agy_rw", "next", **options))
             with self.assertRaises(ValueError):
                 dispatch._find_task_session_file("agy", "../" + db.stem)
             run.assert_called_once()
@@ -632,7 +633,7 @@ class BoundDispatchTests(unittest.TestCase):
         self.assertEqual(sessions.protocol_for(specs["codex_ro"]), "codex")
         self.assertEqual(sessions.protocol_for(specs["claude"]), "claude")
         self.assertEqual(sessions.protocol_for(specs["gemini_pi"]), "pi")
-        self.assertEqual(sessions.protocol_for(specs["antigravity"]), "agy")
+        self.assertEqual(sessions.protocol_for(specs["agy_rw"]), "agy")
         self.assertIsNone(sessions.protocol_for({"cli_cfg": {}}))
 
 
