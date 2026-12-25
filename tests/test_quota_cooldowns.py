@@ -62,7 +62,7 @@ class QuotaCooldownTests(unittest.TestCase):
             run.assert_not_called()
         with patch.object(reviews.quota, "check_available", side_effect=ValueError("冷却拦截")), \
              patch.object(reviews, "database") as db, patch.object(reviews.subprocess, "Popen") as popen:
-            result = reviews.start(timeout_sec=10)
+            result = reviews.start_job("cli", member="codex_ro", prompt="prompt", task_kind="research", task_profile="research", timeout_sec=10)
             self.assertIn("冷却拦截", result["error"])
             db.assert_not_called()
             popen.assert_not_called()

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
+from ..config import expand_path
 from . import base
 from .base import (
     ProviderAdapter,
@@ -78,6 +79,45 @@ class AgyAdapter(ProviderAdapter):
             sessions=sessions, **kwargs,
         )
 
+    def build_scope_flags(
+        self,
+        *,
+        spec: dict,
+        member: str,
+        add_dirs: Sequence[str | Path] | None,
+        allowed_tools: Sequence[str] | None,
+        expand_path_fn=expand_path,
+    ) -> list[str]:
+        for name, values in (("add_dirs", add_dirs), ("allowed_tools", allowed_tools)):
+            if values is not None and (
+                isinstance(values, (str, bytes)) or not isinstance(values, Sequence)
+            ):
+                raise ValueError(f"{name} 必须是序列")
+        if allowed_tools:
+            raise ValueError(f"成员 {member} 不支持 allowed_tools")
+
+        def validate(value: str, name: str) -> str:
+            if (
+                not value.strip()
+                or value.lstrip().startswith("-")
+                or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value)
+            ):
+                raise ValueError(f"{name} 包含无效值: {value!r}")
+            return value
+
+        flags: list[str] = []
+        seen: set[str] = set()
+        for directory in add_dirs or ():
+            if not isinstance(directory, (str, Path)):
+                raise ValueError("add_dirs 必须包含字符串或 Path")
+            raw = validate(str(directory), "add_dirs")
+            expanded = validate(str(expand_path_fn(raw)), "add_dirs")
+            if expanded in seen:
+                continue
+            seen.add(expanded)
+            flags.extend(["--add-dir", expanded])
+        return flags
+
     def uses_model_suffix_effort(self, spec: dict[str, Any]) -> bool:
         return (
             spec.get("member_id") in ("antigravity", "agy_worker")
@@ -106,6 +146,24 @@ class AgyAdapter(ProviderAdapter):
             sessions_mod.validate_session_id(resume_id, "resume_session_id")
             session_flags.extend(["--conversation", resume_id])
         return base_args, [], session_flags
+
+    def update_command_prompt(
+        self,
+        command: list[str],
+        *,
+        executable: str | None = None,
+        prompt: str | None = None,
+    ) -> list[str]:
+        if executable is not None and command:
+            command[0] = executable
+        if prompt is not None and command:
+            if "--print" in command:
+                index = command.index("--print") + 1
+                if index < len(command):
+                    command[index] = prompt
+                    return command
+            command[-1] = prompt
+        return command
 
     def assemble_command(
         self, *, executable, base_args, flags, session_flags, prompt, session_protocol=None,
@@ -184,6 +242,23 @@ class AgyAdapter(ProviderAdapter):
     def parse_headless_output(self, stdout_text, *, output_file=None, sessions=None):
         module = sessions or base.sessions_module
         return module.parse_agy_output(stdout_text)
+
+    def summarize_event(self, obj: dict[str, Any]) -> str | None:
+        kind = str(obj.get("type") or obj.get("event") or "")
+        status = obj.get("status")
+        if isinstance(status, str) and status.lower() in ("error", "failed", "failure"):
+            detail = obj.get("error") or obj.get("message") or obj.get("response") or status
+            return base.extract_event_text(detail) or status
+        text = base.extract_event_text(obj.get("response")) or base.extract_event_text(obj.get("message"))
+        if isinstance(obj.get("content"), (str, list, dict)):
+            text = text or base.extract_event_text(obj.get("content"))
+        if text:
+            return text
+        if kind:
+            return kind
+        if isinstance(status, str) and status:
+            return f"status:{status}"
+        return None
 
 def build_headless_command(*args, **kwargs):
     return AgyAdapter().build_headless_command(*args, **kwargs)

@@ -145,7 +145,9 @@
   "dispatch_prompts": {
     "member_prefixes": {
       "gemini_pi": "【执行约束】先读完任务卡/材料，优先在有限轮次内产出最小可交付结果（初稿/结论/文件），再做必要核验；只用 pack-context 切片与定向读取，禁止全仓扫描或反复整读大文件；不要自动重试超时/失败任务；如遇工具或网络错误，保留当前会话并明确回报阻塞。仅使用本地文件与 Shell 工具，禁止调用内置网页搜索或代码执行等原生工具。",
-      "agy_worker": "【执行约束】你运行在无头 agy --print 模式，请直接使用内置基础文件与终端工具（read_file/view_file、edit_file/replace_file_content、write_file、grep_search、run_command）完成任务与测试，严禁调用任何外部 MCP 工具（含 agy-fast / mcp_* / call_mcp_tool），否则会触发无头 MCP 权限拦截。"
+      "agy_worker": "【执行约束】你运行在无头 agy --print 只读 plan 模式，仅使用内置 read_file 读取必要切片，严禁调用 Bash、命令行工具、任何文件修改/写入工具或外部 MCP 工具（含 agy-fast / mcp_* / call_mcp_tool）。",
+      "agy_ro": "【执行约束】你运行在无头 agy --print 只读 plan 模式，仅使用内置 read_file 读取必要切片，严禁调用 Bash、命令行工具、任何文件修改/写入工具或外部 MCP 工具（含 agy-fast / mcp_* / call_mcp_tool）。",
+      "agy_rw": "【执行约束】你运行在无头 agy --print 模式，请直接使用内置基础文件与终端工具（read_file/view_file、edit_file/replace_file_content、write_file、grep_search、run_command）完成任务与测试，严禁调用任何外部 MCP 工具（含 agy-fast / mcp_* / call_mcp_tool），否则会触发无头 MCP 权限拦截。严禁在 run_command 中使用 BypassSandbox 或对工作区外目录执行破坏性 rm -f/rm -rf，删除与只读校验请分步执行。"
     },
     "complex_task_prefix": {
       "enabled": true,
@@ -160,7 +162,6 @@
         "codebuddy"
       ],
       "task_kinds": [
-        "planning",
         "doc_review",
         "second_opinion"
       ],
@@ -175,11 +176,13 @@
   "members": {
     "antigravity": {
       "name": "Antigravity",
+      "tier": "core",
       "channel": "Antigravity Desktop App（主会话 PM，不经 CLI 子进程派单）",
       "family": "gemini"
     },
     "claude": {
       "name": "Claude",
+      "tier": "peripheral",
       "channel": "claude -p",
       "family": "gpt",
       "cli": {
@@ -390,6 +393,7 @@
     },
     "codex": {
       "name": "Codex",
+      "tier": "core",
       "channel": "codex exec",
       "family": "gpt",
       "cli": {
@@ -600,6 +604,7 @@
         "ds"
       ],
       "name": "DeepSeek",
+      "tier": "core",
       "channel": "deepseek CLI (DeepSeek adapter)",
       "family": "deepseek",
       "avoid_windows": {
@@ -792,6 +797,7 @@
     },
     "google_flow": {
       "name": "Google Flow",
+      "tier": "core",
       "channel": "Google Flow",
       "family": "gemini",
       "web": {
@@ -896,6 +902,7 @@
     },
     "gemini_pi": {
       "name": "Gemini Pi",
+      "tier": "core",
       "channel": "gemini_pi CLI (Pi + pi-gemini-app，Gemini App 订阅额度)",
       "family": "gemini",
       "reviewer_families": [
@@ -1089,6 +1096,7 @@
     },
     "aws_quick": {
       "name": "AWS Quick",
+      "tier": "peripheral",
       "aliases": [
         "quick"
       ],
@@ -1284,6 +1292,7 @@
     },
     "grok": {
       "name": "Grok",
+      "tier": "peripheral",
       "aliases": [
         "gork"
       ],
@@ -1488,6 +1497,7 @@
     },
     "doubao": {
       "name": "Doubao",
+      "tier": "peripheral",
       "aliases": [
         "doubao-cli"
       ],
@@ -1709,6 +1719,7 @@
     },
     "codebuddy": {
       "name": "CodeBuddy",
+      "tier": "peripheral",
       "aliases": [
         "codebuddy-cli"
       ],
@@ -1904,6 +1915,7 @@
     },
     "agy_worker": {
       "name": "AGY",
+      "tier": "core",
       "aliases": [
         "agy_cli"
       ],
@@ -2130,6 +2142,7 @@
     },
     "chatgpt_web": {
       "name": "ChatGPT Web",
+      "tier": "core",
       "channel": "ChatGPT Web",
       "family": "gpt",
       "web": {

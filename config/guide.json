@@ -36,7 +36,7 @@
       "title": "红绿灯自治边界",
       "items": [
         "**审稿绑定实证与事前短输出协议**：代码/脚本跨家族审稿须对照运行态证据（测试退出码、关键输出或实机截图），每条缺陷须附复现命令/代码探针与实际输出，未实际验证的猜测与主观风格偏好一律不报；**事前控长**：无实质缺陷仅回复 `APPROVE` 及 `<=100` 字依据，有缺陷或改动仅按「位置｜问题/结论｜复现与证据」精炼输出且总回复控制在 `600` 字内，禁止复述背景或全文总结。",
-        "**复杂任务标准派单提示词（Codex / DeepSeek / Claude）**：仅对 `planning` / `doc_review` / `second_opinion` 自动前置标准复述与控长提示词（`script`、`code`、`writing` 等已豁免；高频小范围定向 `doc_review` 可显式传 `skip_standard_prompt=True` 省复述开销）；读写执行方直接落地解决或产出可执行修改；只读架构/主审方（`start_codex_review` / `start_deepseek_job`）落脚为给出可直接执行的裁决方案或逐条修改清单，严禁越权改文件。",
+        "**复杂任务标准派单提示词（Codex / DeepSeek / Claude）**：仅对 `doc_review` / `second_opinion` 自动前置标准复述与控长提示词（`planning`、`script`、`code`、`writing` 等已豁免；高频小范围定向 `doc_review` 可显式传 `skip_standard_prompt=True` 省复述开销）；只读架构/主审方（`start_cli_job` / `start_deepseek_job` + `read_job`）落脚为给出可直接执行的裁决方案或逐条修改清单，严禁越权改文件。",
         "**Attack the Premise**：同一假设连修两次仍未过门禁或测试，立即停线，写明隐含前提并设计最小实验证伪，不再堆补丁。",
         "**出现问题就解决问题（不调度硬边界）**：成员遇脚本、超时、协议或工具异常时，**严禁绕开该成员直接换人**，必须先定位根因并修复；**只有成员额度耗尽（`cooldown` 冷却中）或已停用（`paused: true`）时才允许不调度**（机器门禁：`python3 -B manage.py gate check-skip --member <成员>`）。",
         "**🟢 绿灯（直接做完汇报）**：只读调研、草稿、明确范围内小改、编译/单测/机检、定位并修复成员工具故障。",
@@ -78,8 +78,8 @@
   "team_notes": {
     "dispatch": [
       "成员 ID 保留 `deepseek`，别名 `ds`，显式模式变体为 `deepseek_ro` / `deepseek_rw`。默认执行 `deepseek`（兼容 `ds` 入口）；审稿/调研继续通过 `dispatch_deepseek` / `start_deepseek_job`（恒只读），需要显式选择模式时走 `dispatch_cli` / `start_cli_job` 的 `deepseek_ro` / `deepseek_rw`。",
-      "**派单备忘**：DeepSeek 使用 `deepseek --profile headless --patch config/deepseek_patches/<level>.yml --permission-mode <read-only|workspace-write> --json -`。调用 `dispatch_deepseek` 或 `start_deepseek_job` 时恒为 `read-only` 不提权，除 `research` 外须传原作者 `author`；`deepseek_ro` 恒只读；`deepseek_rw` 仅 `code` / `script` 且须传跨家族 `reviewer`，通过真实 `deepseek` 身份、PM 与配额门禁后使用 `workspace-write`，不追加目录。默认禁止 PM 自调 `agy --print`（防同池双扣）；同步派单输出超 `1500` 字符自动落盘 `state/logs/` 仅回摘要；派单前优先用 `pack-context` 裁剪上下文限制冷启动 CLI 全仓扫描。长耗时派单优先通过 MCP 异步接口 `start_cli_job` / `start_deepseek_job` + `read_job`（或只读审 `start_codex_review` + `read_codex_review`）跨连接查回结果，避开 60s 同步客户端超时。",
-      "**复杂任务默认提示词**：仅在 `planning` / `doc_review` / `second_opinion` 自动前置标准提示词（`code` / `script` / `writing` 默认跳过以省额度；详见 `config/team.json`）。"
+      "**派单备忘**：DeepSeek 使用 `deepseek --profile headless --patch config/deepseek_patches/<level>.yml --permission-mode <read-only|workspace-write> --json -`。调用 `dispatch_deepseek` 或 `start_deepseek_job` 时恒为 `read-only` 不提权，除 `research` 外须传原作者 `author`；`deepseek_ro` 恒只读；`deepseek_rw` 仅 `code` / `script` 且须传跨家族 `reviewer`，通过真实 `deepseek` 身份、PM 与配额门禁后使用 `workspace-write`，不追加目录。默认禁止 PM 自调 `agy --print`（防同池双扣）；同步派单输出超 `1500` 字符自动落盘 `state/logs/` 仅回摘要；派单前优先用 `pack-context` 裁剪上下文限制冷启动 CLI 全仓扫描。长耗时派单优先通过 MCP 异步接口 `start_cli_job` / `start_deepseek_job` + `read_job` 跨连接查回结果，避开 60s 同步客户端超时。",
+      "**复杂任务默认提示词**：仅在 `doc_review` / `second_opinion` 自动前置标准提示词（`planning` / `code` / `script` / `writing` 默认跳过以省额度；详见 `config/team.json`）。"
     ],
     "effort_routing": "按成员的模型能力与 config/team.json 中的任务预设推荐思考深度。route 只读展示验收历史，历史统计不会改变档位。PM 主会话沿用本身的选择。",
     "orca_bots": [

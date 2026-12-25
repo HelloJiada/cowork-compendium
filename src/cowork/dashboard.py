@@ -36,7 +36,10 @@ def _antigravity_brain_dir() -> Path | None:
     if _is_test_runner():
         return None
     candidate = Path.home() / ".gemini" / "antigravity" / "brain"
-    return candidate if candidate.is_dir() else None
+    try:
+        return candidate if candidate.is_dir() else None
+    except OSError:
+        return None
 
 
 def _parse_antigravity_transcript_usage(path: Path) -> list[tuple[float, str, int, int, int]]:

@@ -46,7 +46,7 @@ class CompendiumTest(unittest.TestCase):
         self.assertIn('src="vendor/mermaid.min.js"', page)
         self.assertNotIn('../tools/vendor/mermaid.min.js', page)
         self.assertTrue((report.ROOT / 'docs/vendor/mermaid.min.js').is_file())
-        self.assertIn('read_codex_review', page)
+        self.assertIn('read_job', page)
         self.assertIn('monitor_runs', page)
         for stale in ('pool_lock', 'novel_gate', '结果缓存', '自动升降一档', 'quota · lock'):
             self.assertNotIn(stale, page)

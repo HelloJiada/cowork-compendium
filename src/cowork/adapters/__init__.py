@@ -34,6 +34,24 @@ ADAPTERS: dict[str, ProviderAdapter] = {
 }
 
 
+_PROTOCOL_ALIASES: dict[str, str] = {
+    "ds": "deepseek", "deepseek_ro": "deepseek", "deepseek_rw": "deepseek",
+    "gemini_pi": "pi", "antigravity": "agy",
+    "agy_worker": "agy", "agy_ro": "agy", "agy_rw": "agy",
+    "aws_quick": "quick",
+    "grok_ro": "grok", "grok_rw": "grok",
+    "doubao_ro": "doubao", "doubao_rw": "doubao",
+    "codebuddy_ro": "codebuddy", "codebuddy_rw": "codebuddy",
+    "codex_ro": "codex", "codex_rw": "codex",
+    "claude_adb": "claude",
+}
+
+
+def resolve_protocol(protocol: str) -> str:
+    proto = protocol.strip().lower()
+    return _PROTOCOL_ALIASES.get(proto, proto)
+
+
 def get_adapter(protocol: str) -> ProviderAdapter:
     if not isinstance(protocol, str) or protocol not in ADAPTERS:
         raise ValueError(f"不支持的 CLI 协议: {protocol!r}")
@@ -61,6 +79,7 @@ __all__ = [
     "CodeBuddyAdapter",
     "ADAPTERS",
     "get_adapter",
+    "resolve_protocol",
     "list_adapters",
     "supported_protocols",
 ]

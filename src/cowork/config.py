@@ -77,6 +77,63 @@ def _strings(values: Any) -> bool:
     return isinstance(values, list) and all(isinstance(v, str) and v.strip() for v in values)
 
 
+def _expand_cli_task_profiles(
+    ident: str,
+    cli: dict[str, Any],
+    labels: Any,
+) -> None:
+    """Expand compact task_profile_default/overrides into full 24-entry task_profiles."""
+    has_full = "task_profiles" in cli
+    has_default = "task_profile_default" in cli
+    has_overrides = "task_profile_overrides" in cli
+    if has_full:
+        if has_default or has_overrides:
+            raise ValueError(
+                f"members.{ident}.cli: cannot combine task_profiles with task_profile_default/task_profile_overrides"
+            )
+        return
+    if not has_default and not has_overrides:
+        return
+    if not has_default:
+        raise ValueError(f"members.{ident}.cli: task_profile_overrides requires task_profile_default")
+    if not isinstance(labels, dict) or len(labels) != 24 or "local" not in labels:
+        raise ValueError("task_profile_labels must be an object with 24 entries including 'local'")
+    for key, label in labels.items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(label, str) or not label.strip():
+            raise ValueError(f"task_profile_labels.{key!r} must map to a nonempty string")
+    default_cfg = cli["task_profile_default"]
+    if not isinstance(default_cfg, dict) or not set(default_cfg).issubset({"model", "effort"}):
+        raise ValueError(f"members.{ident}.cli.task_profile_default must be an object with model/effort")
+    overrides = cli.get("task_profile_overrides", {})
+    if not isinstance(overrides, dict):
+        raise ValueError(f"members.{ident}.cli.task_profile_overrides must be an object")
+    for key, ov in overrides.items():
+        if key not in labels or key == "local":
+            raise ValueError(f"members.{ident}.cli.task_profile_overrides: invalid profile {key!r}")
+        if not isinstance(ov, dict) or not set(ov).issubset({"model", "effort"}):
+            raise ValueError(f"members.{ident}.cli.task_profile_overrides.{key} must be an object with model/effort")
+    expanded: dict[str, dict[str, Any]] = {}
+    for key, label in labels.items():
+        if key == "local":
+            expanded[key] = {"label": label, "model": None, "effort": None}
+        else:
+            row = {
+                "label": label,
+                "model": default_cfg.get("model"),
+                "effort": default_cfg.get("effort"),
+            }
+            ov = overrides.get(key)
+            if isinstance(ov, dict):
+                if "model" in ov:
+                    row["model"] = ov["model"]
+                if "effort" in ov:
+                    row["effort"] = ov["effort"]
+            expanded[key] = row
+    cli["task_profiles"] = expanded
+    cli.pop("task_profile_default", None)
+    cli.pop("task_profile_overrides", None)
+
+
 def _validate_task_kinds(groups: Any) -> set[str]:
     if not isinstance(groups, dict) or not groups or not all(
         name.strip() and _strings(values) for name, values in groups.items()
@@ -200,6 +257,13 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
     groups = data.get("task_kinds")
     known_kinds = _validate_task_kinds(groups)
     reserved_names = set(members)
+    task_profile_labels = data.get("task_profile_labels")
+    known_dispatch_names = set(members)
+    for ident, member in members.items():
+        if isinstance(member, dict) and isinstance(member.get("cli"), dict):
+            variants = member["cli"].get("variants")
+            if isinstance(variants, dict):
+                known_dispatch_names.update(k for k in variants if isinstance(k, str) and k.strip())
     for ident, member in members.items():
         if not isinstance(ident, str) or not ident.strip() or not isinstance(member, dict):
             raise ValueError("invalid member")
@@ -208,6 +272,8 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
                 raise ValueError("invalid member " + field)
         if member["family"] != member["family"].strip().lower():
             raise ValueError("family must be normalized lowercase")
+        if "tier" in member and member["tier"] not in ("core", "peripheral"):
+            raise ValueError(f"members.{ident}.tier must be 'core' or 'peripheral'")
         if "paused" in member and not isinstance(member["paused"], bool):
             raise ValueError(f"members.{ident}.paused must be a boolean")
         if "hidden" in member and not isinstance(member["hidden"], bool):
@@ -265,6 +331,8 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
                 raise ValueError(f"duplicate member ID or alias: {alias}")
             reserved_names.add(alias)
         cli = member.get("cli")
+        if isinstance(cli, dict):
+            _expand_cli_task_profiles(ident, cli, task_profile_labels)
         if isinstance(cli, dict) and (cli.get("dynamic_effort") or any(
             key in cli for key in ("effort_levels", "default_effort", "effort_by_task_kind")
         )):
@@ -421,7 +489,7 @@ def load_team(path: Path | str | None = None) -> dict[str, Any]:
             if not isinstance(member_prefixes, dict):
                 raise ValueError("dispatch_prompts.member_prefixes must be an object")
             for ident, prefix in member_prefixes.items():
-                if ident not in members:
+                if ident not in known_dispatch_names:
                     raise ValueError(f"dispatch_prompts.member_prefixes: unknown member {ident!r}")
                 if (
                     not isinstance(prefix, str)

@@ -152,6 +152,21 @@ class QuickAdapter(ProviderAdapter):
         module = sessions or base.sessions_module
         return module.parse_quick_output(stdout_text)
 
+    def summarize_event(self, obj: dict[str, Any]) -> str | None:
+        status = obj.get("status")
+        status_text = status.strip() if isinstance(status, str) and status.strip() else ""
+        if obj.get("ok") is True and status == "ok":
+            return base.extract_event_text(obj.get("text")) or "status:ok"
+        detail = obj.get("error") or obj.get("message")
+        detail_text = detail.strip() if isinstance(detail, str) and detail.strip() else ""
+        if status_text and detail_text:
+            return f"{status_text}: {detail_text}"
+        if detail_text:
+            return detail_text
+        if status_text:
+            return f"status:{status_text}"
+        return base.extract_event_text(obj.get("text")) or None
+
     def build_interactive_command(
         self, *, executable, meta, cwd, session_id, resume=False, resume_file=None,
     ) -> str:

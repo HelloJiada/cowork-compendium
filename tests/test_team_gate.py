@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import manage
-from tools import team_gate
+from cowork import gate as team_gate
 from cowork.cli import gate_main
 from tests._helpers import patch_unpaused_team
 
@@ -195,7 +195,7 @@ class TeamGateTests(unittest.TestCase):
                     os.link(self.root / first, target)
                     try:
                         with contextlib.redirect_stdout(io.StringIO()) as out:
-                            code = team_gate.main(['check-delivery', '--task-kind', 'code', '--author', 'codex', '--reviewer', 'deepseek', '--task-dir', str(self.root), '--author-log', str(self.root / 'author.log'), '--review-file', str(self.root / 'review.md')])
+                            code = gate_main(['check-delivery', '--task-kind', 'code', '--author', 'codex', '--reviewer', 'deepseek', '--task-dir', str(self.root), '--author-log', str(self.root / 'author.log'), '--review-file', str(self.root / 'review.md')])
                         self.assertEqual(code, 1)
                         self.assertEqual(json.loads(out.getvalue())['severity'], 'S2')
                     finally:
@@ -217,7 +217,7 @@ class TeamGateTests(unittest.TestCase):
 
     def test_cli_s2_in_process(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = team_gate.main(['check-role', '--author', 'codex', '--reviewer', 'claude'])
+            code = gate_main(['check-role', '--author', 'codex', '--reviewer', 'claude'])
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(out.getvalue())['severity'], 'S2')
 

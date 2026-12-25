@@ -104,6 +104,9 @@ class CodeBuddyAdapter(ProviderAdapter):
         module = sessions or base.sessions_module
         return module.parse_stream_json_output(stdout_text, member_label="codebuddy")
 
+    def summarize_event(self, obj: dict[str, Any]) -> str | None:
+        return base.summarize_stream_json_event(obj)
+
     def build_interactive_command(
         self, *, executable, meta, cwd, session_id, resume=False, resume_file=None,
     ) -> str:

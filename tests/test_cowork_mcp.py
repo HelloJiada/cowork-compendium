@@ -361,7 +361,7 @@ class McpAsyncDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_budget_preflight(self):
         from cowork import mcp_server as m
         with patch.object(m._reviews, '_spawn_job') as spawn:
-            for tool, args in [(m.start_deepseek_job, ('task',)), (m.start_codex_review, ('task',)),
+            for tool, args in [(m.start_deepseek_job, ('task',)),
                                (m.start_cli_job, ('deepseek_ro', 'task')), (m.start_cli_job, ('codex_ro', 'task'))]:
                 for options, expected in [(dict(effort='max'), '主会话'),
                                           (dict(same_hypothesis_failures=2), '同一假设')]:
@@ -541,11 +541,11 @@ class McpControlTests(unittest.TestCase):
         self.assertTrue({'pool_lock', 'novel_gate'}.isdisjoint(tools))
         read_only = (
             'monitor_runs',
-            'probe_team', 'read_codex_review', 'read_job', 'check_role',
+            'probe_team', 'read_job', 'check_role',
             'status', 'doctor', 'check_dispatch', 'check_review', 'check_delivery',
         )
         non_destructive = (
-            'start_codex_review', 'start_cli_job', 'start_deepseek_job',
+            'start_cli_job', 'start_deepseek_job',
             'dispatch_deepseek', 'quota', 'dispatch_cli', 'run_ego_browser',
         )
         for name in read_only:
@@ -681,10 +681,10 @@ class McpControlTests(unittest.TestCase):
             self.assertIn('RuntimeError: boom', result['result'])
             self.assertEqual(len(result['result']), 500)
 
-    def test_read_codex_review_long_poll(self):
+    def test_read_job_long_poll(self):
         m = _load_mcp(self)
-        with patch.object(m._reviews, 'read', return_value={'status': 'completed', 'result': 'ok'}) as call:
-            result = asyncio.run(m.read_codex_review('abc'))
+        with patch.object(m._reviews, 'read_job', return_value={'status': 'completed', 'result': 'ok'}) as call:
+            result = asyncio.run(m.read_job('abc'))
         self.assertEqual(result, {'status': 'completed', 'result': 'ok'})
         call.assert_called_once_with('abc', wait_sec=0, include_result=True)
 
@@ -720,8 +720,8 @@ class McpControlTests(unittest.TestCase):
                 bad_cli = asyncio.run(m.start_cli_job('claude', 'hello', task_kind='code', task_profile="development"))
                 bad_deepseek = asyncio.run(m.start_deepseek_job('hello'))
                 bad_cwd = asyncio.run(m.start_cli_job('claude', 'hello', cwd=str(Path(tmp) / 'missing'), reviewer='deepseek', task_kind='code', task_profile="development"))
-                bad_legacy_prompt = asyncio.run(m.start_codex_review('', task_kind='doc_review'))
-                bad_legacy_cwd = asyncio.run(m.start_codex_review('hello', cwd=str(Path(tmp) / 'missing'), task_kind='doc_review'))
+                bad_legacy_prompt = asyncio.run(m.start_cli_job('codex_ro', '', task_kind='doc_review', task_profile='doc_review'))
+                bad_legacy_cwd = asyncio.run(m.start_cli_job('codex_ro', 'hello', cwd=str(Path(tmp) / 'missing'), task_kind='doc_review', task_profile='doc_review'))
                 bad_kind = reviews.start_job('invalid', timeout_sec=10)
                 bad_timeout = reviews.start_job('cli', member='claude', prompt='hi', reviewer='deepseek', task_kind='code', task_profile="development", timeout_sec=0)
             self.assertIn('reviewer', bad_cli['error'])

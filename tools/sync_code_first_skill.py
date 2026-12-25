@@ -26,10 +26,12 @@ def _format_pm(pm_id: str, members: dict[str, Any]) -> str:
     return f"`{pm_id}`"
 
 
-def _format_active_members(members: dict[str, Any]) -> str:
+def _format_active_members(members: dict[str, Any], *, tier: str | None = None) -> str:
     items: list[str] = []
     for member_id, info in members.items():
         if not isinstance(info, dict) or info.get("paused") is True:
+            continue
+        if tier is not None and info.get("tier") != tier:
             continue
         name = str(info.get("name") or "").strip()
         family = str(info.get("family") or "").strip()
@@ -179,18 +181,27 @@ def render_team_routing_block(team: dict[str, Any]) -> str:
         if pm_id
         else "- **实时 PM 判定**：无静态兜底；完全由当前主会话入口（`sessions claim` / `COWORK_ACTIVE_PM`）按 `pm_by_main_cli` 动态确定"
     )
+    has_tiers = any(
+        isinstance(info, dict) and info.get("tier") in ("core", "peripheral")
+        for info in members.values()
+    )
     lines = [
         START_MARKER,
         "> 本区块由 `python3 -B tools/sync_code_first_skill.py` 从 `config/team.json` 自动生成，请勿手工修改；运行时真源以 `manage.py guide --json` / `config/team.json` 为准。",
         "",
         pm_line,
         f"- **活跃成员**：{_format_active_members(members)}",
+    ]
+    if has_tiers:
+        lines.append(f"- **Tier-1 核心成员**：{_format_active_members(members, tier='core')}")
+        lines.append(f"- **Tier-2 外围可插拔成员**：{_format_active_members(members, tier='peripheral')}")
+    lines.extend([
         f"- **当前暂停成员**：{_format_paused_members(members)}",
         f"- **低额度预警成员**：{_format_low_quota_members(members)}",
         f"- **主会话 PM 可直接接手（仍须跨家族复核）**：{_format_pm_direct_author(policies, members)}",
         f"- **不调度硬边界（`fix_on_error` / `gate check-skip`）**：{_format_skip_policy(policies)}",
         f"- **审阅候选（`review_candidates`）**：{_format_review_candidates(review_candidates, members)}",
-    ]
+    ])
 
     web_configs = _format_web_channel_configs(members)
     if web_configs:

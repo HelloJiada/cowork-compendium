@@ -141,5 +141,45 @@ class ClaudeAdapter(ProviderAdapter):
         module = sessions or base.sessions_module
         return module.parse_claude_output(stdout_text)
 
+    def summarize_event(self, obj: dict) -> str | None:
+        kind = str(obj.get("type") or "")
+        if kind == "stream_event":
+            event = obj.get("event")
+            if isinstance(event, dict):
+                text = base.extract_event_text(event)
+                if text:
+                    return text
+                nested_type = event.get("type")
+                if isinstance(nested_type, str) and nested_type:
+                    return nested_type
+        if kind == "assistant":
+            message = obj.get("message") if isinstance(obj.get("message"), dict) else obj
+            content = message.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict):
+                        if block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+                            return f"tool:{block['name']}"
+                        text = base.extract_event_text(block)
+                        if text:
+                            return text
+            text = base.extract_event_text(message)
+            if text:
+                return text
+        if kind == "result":
+            if obj.get("is_error"):
+                return base.extract_event_text(obj.get("result")) or "error"
+            return base.extract_event_text(obj.get("result")) or base.extract_event_text(obj.get("text")) or "result"
+        if kind == "system":
+            subtype = obj.get("subtype")
+            return f"system:{subtype}" if subtype else "system"
+        if kind in ("user", "tool_result"):
+            text = base.extract_event_text(obj)
+            if text:
+                return text
+        if kind == "error":
+            return base.extract_event_text(obj.get("error")) or base.extract_event_text(obj.get("message")) or "error"
+        return base.extract_event_text(obj) or kind or None
+
 def build_headless_command(*args, **kwargs):
     return ClaudeAdapter().build_headless_command(*args, **kwargs)

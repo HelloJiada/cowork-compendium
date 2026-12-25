@@ -289,50 +289,6 @@ async def read_job(job_id: str, wait_sec: int = 0, include_result: bool = True) 
 
 
 @mcp.tool(annotations=_NON_DESTRUCTIVE)
-async def start_codex_review(
-    prompt: str,
-    cwd: str = _dispatch.DEFAULT_CWD,
-    timeout_sec: int | None = None,
-    model: str | None = None,
-    effort: str | None = None,
-    reviewer: str | None = None,
-    task_kind: str | None = None,
-    platform: str = "generic",
-    skip_standard_prompt: bool = False,
-    context_files: list[str] | None = None,
-    include_diff: bool = False,
-    main_cli: str | None = None,
-    main_session_id: str | None = None,
-    fresh_session: bool = False,
-    task_id: str | None = None,
-    task_profile: str | None = None,
-    difficulty: str | None = None,
-    risk: str | None = None,
-    long_context: bool = False,
-    reasoning_insufficient: bool = False,
-    same_hypothesis_failures: int = 0,
-) -> dict:
-    """启动只读 Codex 请求，支持 context_files/include_diff 自动 0-token 切片打包，返回可跨连接查询的 review_id 与落盘路径。传 main_cli + main_session_id 时按项目绑定并续接 review 会话；支持 fresh_session 与 task_id 会话边界。"""
-    return await asyncio.to_thread(
-        _reviews.start, prompt=prompt, cwd=cwd, timeout_sec=timeout_sec,
-        model=model, effort=effort, reviewer=reviewer, task_kind=task_kind, platform=platform,
-        task_profile=task_profile, difficulty=difficulty, risk=risk,
-        long_context=long_context, reasoning_insufficient=reasoning_insufficient,
-        same_hypothesis_failures=same_hypothesis_failures,
-        skip_standard_prompt=skip_standard_prompt,
-        context_files=context_files, include_diff=include_diff,
-        main_cli=main_cli, main_session_id=main_session_id,
-        fresh_session=fresh_session, task_id=task_id,
-    )
-
-
-@mcp.tool(annotations=_READ_ONLY)
-async def read_codex_review(review_id: str, wait_sec: int = 0, include_result: bool = True) -> dict:
-    """非阻塞查询只读请求状态与落盘结果（默认 wait_sec=0 瞬时返回，上限 10 秒）；结果持久化至 state/jobs/<review_id>.md 与 .json。"""
-    return await asyncio.to_thread(_reviews.read, review_id, wait_sec=wait_sec, include_result=include_result)
-
-
-@mcp.tool(annotations=_NON_DESTRUCTIVE)
 async def dispatch_deepseek(
     task: str,
     cwd: str = _dispatch.DEFAULT_CWD,
@@ -460,8 +416,6 @@ _REQUIRED_ASYNC_TOOLS = (
     "start_deepseek_job",
     "start_cli_job",
     "read_job",
-    "start_codex_review",
-    "read_codex_review",
     "status",
 )
 
@@ -1004,15 +958,12 @@ def run(argv: list[str] | None = None) -> None:
         mcp.run(transport="stdio")
     elif args.transport == "streamable-http":
         logging.info("Starting cowork-bridge streamable-http on http://%s:%s%s", args.host, args.port, args.path)
-        from .report_sync import report_sync
-
-        with report_sync():
-            mcp.run(
-                transport="streamable-http",
-                host=args.host,
-                port=args.port,
-                streamable_http_path=args.path,
-            )
+        mcp.run(
+            transport="streamable-http",
+            host=args.host,
+            port=args.port,
+            streamable_http_path=args.path,
+        )
     else:
         logging.info("Starting cowork-bridge sse on http://%s:%s", args.host, args.port)
         mcp.run(transport="sse", host=args.host, port=args.port)

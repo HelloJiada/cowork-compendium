@@ -435,12 +435,6 @@ class SessionPolicyTests(unittest.TestCase):
             ))
         self.assertIs(call.call_args.kwargs["fresh_session"], True)
         self.assertEqual(call.call_args.kwargs["task_id"], "task-z")
-        with patch.object(mcp_server._reviews, "start", return_value={"review_id": "r"}) as call:
-            asyncio.run(mcp_server.start_codex_review(
-                "task", fresh_session=True, task_id="task-z",
-            ))
-        self.assertIs(call.call_args.kwargs["fresh_session"], True)
-        self.assertEqual(call.call_args.kwargs["task_id"], "task-z")
 
 
 if __name__ == "__main__":

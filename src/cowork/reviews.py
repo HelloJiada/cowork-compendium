@@ -485,62 +485,6 @@ def start_job(kind: str, **request) -> dict:
     )
 
 
-def start(**request):
-    """Backward-compatible entry point for read-only Codex reviews."""
-    limit = request.get("timeout_sec")
-    if limit is not None and (type(limit) is not int or limit < 1):
-        return {"error": "timeout_sec 须为正整数或 None（不限超时）"}
-    try:
-        quota.check_available("codex_ro")
-        resolved_cwd = _validate_cwd(request.get("cwd"))
-        if resolved_cwd is not None:
-            request["cwd"] = resolved_cwd
-        if request.get("main_cli") is None and request.get("main_session_id") is None:
-            active = sessions.get_active_main()
-            if active is not None:
-                request["main_cli"], request["main_session_id"] = active
-        team, _specs, _command, meta = validate_cli_dispatch(
-            "codex_ro",
-            request.get("prompt"),
-            model=request.get("model"),
-            effort=request.get("effort"),
-            task_profile=request.get("task_profile"),
-            difficulty=request.get("difficulty"), risk=request.get("risk"),
-            long_context=request.get("long_context", False),
-            reasoning_insufficient=request.get("reasoning_insufficient", False),
-            same_hypothesis_failures=request.get("same_hypothesis_failures", 0),
-            reviewer=request.get("reviewer"),
-            task_kind=request.get("task_kind"),
-            platform=request.get("platform", "generic"),
-            fallback_reason=request.get("fallback_reason"),
-            fallback_evidence=request.get("fallback_evidence"),
-            channel_fallback_reason=request.get("channel_fallback_reason"),
-            chatgpt_web_evidence=request.get("chatgpt_web_evidence"),
-            attach_paths=request.get("attach_paths"),
-            context_files=request.get("context_files"),
-            include_diff=bool(request.get("include_diff", False)),
-            main_cli=request.get("main_cli"),
-            main_session_id=request.get("main_session_id"),
-            fresh_session=request.get("fresh_session", False),
-            task_id=request.get("task_id"),
-        )
-    except ValueError as exc:
-        return {"error": str(exc)}
-    return _launch_budgeted_job(
-        member="codex_ro",
-        team=team,
-        meta=meta,
-        request=request,
-        prompt_text=request.get("prompt"),
-        source="codex_review",
-        role="reviewer",
-        payload=request,
-        limit=limit,
-        id_field="review_id",
-        full_error="只读请求已满，请稍后重试",
-    )
-
-
 _MAX_READ_WAIT_SEC = 10.0
 
 

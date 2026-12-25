@@ -265,8 +265,7 @@ class QuotaSlimmingTests(unittest.TestCase):
         async def verify_mcp_forwarding() -> None:
             with patch.object(mcp_server._dispatch, "dispatch_cli", return_value="ok") as d_cli, \
                  patch.object(mcp_server._dispatch, "dispatch_deepseek", return_value="ok") as d_deepseek, \
-                 patch.object(mcp_server._reviews, "start_job", return_value={"job_id": "j1"}) as s_job, \
-                 patch.object(mcp_server._reviews, "start", return_value={"review_id": "r1"}) as s_rev:
+                 patch.object(mcp_server._reviews, "start_job", return_value={"job_id": "j1"}) as s_job:
                 await mcp_server.dispatch_cli("codex_ro", "p", task_kind="doc_review", context_files=["a.py:1-5"], include_diff=True)
                 self.assertEqual(d_cli.call_args.kwargs["context_files"], ["a.py:1-5"])
                 self.assertTrue(d_cli.call_args.kwargs["include_diff"])
@@ -279,10 +278,6 @@ class QuotaSlimmingTests(unittest.TestCase):
 
                 await mcp_server.start_deepseek_job("t", author="codex", task_kind="doc_review", include_diff=True)
                 self.assertTrue(s_job.call_args.kwargs["include_diff"])
-
-                await mcp_server.start_codex_review("p", task_kind="doc_review", context_files=["a.py:1-5"], include_diff=True)
-                self.assertEqual(s_rev.call_args.kwargs["context_files"], ["a.py:1-5"])
-                self.assertTrue(s_rev.call_args.kwargs["include_diff"])
 
         asyncio.run(verify_mcp_forwarding())
 

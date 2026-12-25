@@ -273,6 +273,38 @@ class DeepSeekAdapter(ProviderAdapter):
     def extract_final_text(self, raw_stdout: str, returncode: int):
         return extract_deepseek_final_text(raw_stdout, returncode)
 
+    def summarize_event(self, obj: dict[str, Any]) -> str | None:
+        kind = str(obj.get("type") or "")
+        if kind == "final":
+            text = base.extract_event_text(obj.get("text")) or base.extract_event_text(obj)
+            if text:
+                return text
+            reason = obj.get("reason")
+            if isinstance(reason, dict):
+                error = reason.get("error")
+                if isinstance(error, dict):
+                    detail = error.get("message") or error.get("code")
+                    if isinstance(detail, str) and detail:
+                        return detail
+                if isinstance(reason.get("kind"), str):
+                    return f"final:{reason['kind']}"
+        if kind == "status":
+            phase = obj.get("phase") or obj.get("status") or "status"
+            usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else None
+            if usage:
+                return (
+                    f"{phase} usage "
+                    f"in={usage.get('inputTokens', usage.get('input_tokens', 0))} "
+                    f"cached={usage.get('cacheReadTokens', usage.get('cached_input_tokens', 0))} "
+                    f"out={usage.get('outputTokens', usage.get('output_tokens', 0))}"
+                )
+            return str(phase)
+        if kind == "session":
+            return "session started"
+        if kind in ("error", "failed"):
+            return base.extract_event_text(obj.get("error")) or base.extract_event_text(obj.get("message")) or kind
+        return base.extract_event_text(obj) or kind or None
+
     def build_interactive_command(
         self, *, executable, meta, cwd, session_id, resume=False, resume_file=None,
     ) -> str:

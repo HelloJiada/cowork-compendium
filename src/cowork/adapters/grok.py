@@ -110,6 +110,9 @@ class GrokAdapter(ProviderAdapter):
         module = sessions or base.sessions_module
         return module.parse_grok_output(stdout_text)
 
+    def summarize_event(self, obj: dict[str, Any]) -> str | None:
+        return base.summarize_stream_json_event(obj)
+
     def build_interactive_command(
         self, *, executable, meta, cwd, session_id, resume=False, resume_file=None,
     ) -> str:

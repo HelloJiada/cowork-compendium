@@ -25,6 +25,34 @@ def configure(parser):
         if name == "reject":
             sub.add_argument("--attempt-id", required=True)
             sub.add_argument("--reason", required=True)
+            sub.add_argument(
+                "--reviewer",
+                help="真实跨家族复核人；默认自动读取任务卡 brief.md 声明的复核人，无任务卡时回落当前 PM",
+            )
+
+
+def _brief_reviewer(task_id: str) -> str | None:
+    """Safely extract the declared reviewer from tasks/<task_id>/brief.md."""
+    brief = ROOT / "tasks" / task_id / "brief.md"
+    if (
+        brief.parent.parent.is_symlink()
+        or brief.parent.is_symlink()
+        or brief.is_symlink()
+        or not brief.is_file()
+    ):
+        return None
+    try:
+        lines = brief.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    non_empty = [line for line in lines if line.strip()]
+    candidates = [non_empty[2]] if len(non_empty) >= 3 else []
+    candidates.extend(non_empty[:5])
+    for line in candidates:
+        match = re.search(r"复核\s+([\w-]+)", line)
+        if match:
+            return match.group(1)
+    return None
 
 
 def start(args):
@@ -167,9 +195,10 @@ def run(args):
         if not row or row["outcome"] != "ok" or row.get("cached") or not args.reason.strip():
             raise ValueError("需要同一任务的成功执行记录和明确的返修意见")
         pm = resolve_active_pm()
-        gate.check_role(row["member"], pm)
+        effective_reviewer = args.reviewer or _brief_reviewer(args.task_id) or pm
+        roles = gate.check_role(row["member"], effective_reviewer)
         budget.record_acceptance(member=row["member"], task_kind=row["task_kind"], task_id=args.task_id,
-                                 attempt_id=args.attempt_id, reviewer=pm, outcome="failed",
+                                 attempt_id=args.attempt_id, reviewer=roles["reviewer"], outcome="failed",
                                  reason=args.reason, source="pm.reject", require_match=True)
         snap = budget.ledger_snapshot()
     return {"ok": True, "pm": resolve_active_pm(required=False), "tasks": board(snap, args.task_id)}

@@ -60,7 +60,6 @@ SKILLS = {'code-first-ops': 'Code-First 协作规范'}
 TOOL_GROUPS = {'团队与环境': 'probe_team status doctor',
                '同步派单': 'dispatch_cli dispatch_deepseek',
                '异步任务': 'start_cli_job start_deepseek_job read_job',
-               '只读审查': 'start_codex_review read_codex_review',
                '协作门禁': 'check_role check_dispatch check_review check_delivery',
                '监控与额度': 'monitor_runs budget_status recommend_route quota', '浏览器': 'run_ego_browser'}
 

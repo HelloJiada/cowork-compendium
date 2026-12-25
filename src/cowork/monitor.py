@@ -21,7 +21,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import budget, sessions
+from . import adapters, budget, sessions
+from .adapters import base as _adapter_base
 from .config import ROOT, STATE_DIR
 
 logger = logging.getLogger("cowork.monitor")
@@ -188,45 +189,11 @@ def _append_live(directory: Path, message: str) -> None:
 
 
 def _clean_summary(text: Any) -> str | None:
-    if not isinstance(text, str):
-        return None
-    collapsed = " ".join(text.replace("\r", " ").replace("\n", " ").split())
-    if not collapsed:
-        return None
-    if len(collapsed) > _MAX_SUMMARY_CHARS:
-        collapsed = collapsed[: _MAX_SUMMARY_CHARS - 1].rstrip() + "…"
-    return collapsed
+    return _adapter_base.clean_summary(text, max_chars=_MAX_SUMMARY_CHARS)
 
 
 def _extract_text(value: Any, *, depth: int = 0) -> str:
-    if depth > 4 or value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict):
-        for key in ("text", "content", "message", "result", "response", "delta", "summary", "last_agent_message"):
-            if key in value:
-                found = _extract_text(value[key], depth=depth + 1)
-                if found:
-                    return found
-        return ""
-    if isinstance(value, list):
-        parts: list[str] = []
-        for item in value:
-            if isinstance(item, dict):
-                kind = item.get("type")
-                if kind in ("tool_use", "tool_call", "function_call"):
-                    name = item.get("name") or item.get("tool_name")
-                    if isinstance(name, str) and name:
-                        parts.append(f"tool:{name}")
-                        continue
-                if kind in ("tool_result",):
-                    continue
-            text = _extract_text(item, depth=depth + 1)
-            if text:
-                parts.append(text)
-        return " ".join(parts)
-    return ""
+    return _adapter_base.extract_event_text(value, depth=depth)
 
 
 def _valid_session_id(value: Any) -> str | None:
@@ -234,294 +201,12 @@ def _valid_session_id(value: Any) -> str | None:
 
 
 def _extract_session_id(protocol: str, obj: dict[str, Any]) -> str | None:
-    direct_keys = (
-        "session_id", "thread_id", "conversation_id", "sessionId", "sessionID",
-        "conversationId", "threadId",
-    )
-    for key in direct_keys:
-        found = _valid_session_id(obj.get(key))
-        if found:
-            return found
-    if protocol == "pi" and obj.get("type") == "session":
-        found = _valid_session_id(obj.get("id"))
-        if found:
-            return found
-    for key in ("data", "thread", "conversation", "session", "message", "result"):
-        nested = obj.get(key)
-        if isinstance(nested, dict):
-            for ident_key in direct_keys + ("id",):
-                found = _valid_session_id(nested.get(ident_key))
-                if found:
-                    return found
-    return None
-
-
-def _codex_summary(obj: dict[str, Any]) -> str | None:
-    kind = str(obj.get("type") or "")
-    item = obj.get("item")
-    if isinstance(item, dict):
-        item_type = str(item.get("type") or "")
-        text = _extract_text(item)
-        if text:
-            if item_type in ("command_execution", "command"):
-                command = item.get("command")
-                if isinstance(command, str) and command.strip() and command.strip() not in text:
-                    return f"$ {command.strip()} :: {text}"
-                if isinstance(command, list) and command:
-                    return f"$ {' '.join(str(x) for x in command)} :: {text}"
-            return text
-        if item_type:
-            return f"item:{item_type}"
-    if kind == "turn.completed":
-        usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else None
-        if usage:
-            return (
-                "turn.completed usage "
-                f"in={usage.get('input_tokens', 0)} "
-                f"cached={usage.get('cached_input_tokens', 0)} "
-                f"out={usage.get('output_tokens', 0)}"
-            )
-        return "turn.completed"
-    if kind in ("turn.started", "thread.started"):
-        return kind.replace(".", " ")
-    if kind == "error":
-        return _extract_text(obj.get("error")) or _extract_text(obj.get("message")) or "error"
-    if kind == "event_msg":
-        payload = obj.get("payload")
-        if isinstance(payload, dict):
-            ptype = str(payload.get("type") or "")
-            if ptype == "token_count":
-                return "token_count"
-            text = _extract_text(payload)
-            if text:
-                return text
-            if ptype:
-                return f"event:{ptype}"
-    for key in ("text", "message", "error", "delta"):
-        text = _extract_text(obj.get(key))
-        if text:
-            return text
-    return None
-
-
-def _deepseek_summary(obj: dict[str, Any]) -> str | None:
-    kind = str(obj.get("type") or "")
-    if kind == "final":
-        text = _extract_text(obj.get("text")) or _extract_text(obj)
-        if text:
-            return text
-        reason = obj.get("reason")
-        if isinstance(reason, dict):
-            error = reason.get("error")
-            if isinstance(error, dict):
-                detail = error.get("message") or error.get("code")
-                if isinstance(detail, str) and detail:
-                    return detail
-            if isinstance(reason.get("kind"), str):
-                return f"final:{reason['kind']}"
-    if kind == "status":
-        phase = obj.get("phase") or obj.get("status") or "status"
-        usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else None
-        if usage:
-            return (
-                f"{phase} usage "
-                f"in={usage.get('inputTokens', usage.get('input_tokens', 0))} "
-                f"cached={usage.get('cacheReadTokens', usage.get('cached_input_tokens', 0))} "
-                f"out={usage.get('outputTokens', usage.get('output_tokens', 0))}"
-            )
-        return str(phase)
-    if kind == "session":
-        return "session started"
-    if kind in ("error", "failed"):
-        return _extract_text(obj.get("error")) or _extract_text(obj.get("message")) or kind
-    text = _extract_text(obj)
-    if text:
-        return text
-    if kind:
-        return kind
-    return None
-
-
-def _pi_summary(obj: dict[str, Any]) -> str | None:
-    kind = str(obj.get("type") or "")
-    if kind == "session":
-        return "session started"
-    if kind in ("message_update", "message_start", "message_end", "turn_end", "message"):
-        message = obj.get("message") if isinstance(obj.get("message"), dict) else obj
-        text = _extract_text(message)
-        if kind == "message_end":
-            stop_reason = message.get("stopReason")
-            if stop_reason in ("error", "aborted"):
-                detail = message.get("errorMessage") or stop_reason
-                return f"message {stop_reason}: {detail}"
-        if text:
-            return text
-        if isinstance(message, dict) and message.get("role"):
-            return f"message {message.get('role')}"
-    if kind in ("tool_execution_start", "tool_execution_end", "tool_call"):
-        name = obj.get("toolName") or obj.get("tool_name") or obj.get("name")
-        if isinstance(name, str) and name:
-            args = obj.get("args")
-            if isinstance(args, str) and args.strip():
-                return f"tool:{name} {args.strip()}"
-            return f"tool:{name}"
-    if kind == "agent_end":
-        messages = obj.get("messages")
-        if isinstance(messages, list):
-            for item in reversed(messages):
-                if isinstance(item, dict) and item.get("role") == "assistant":
-                    text = _extract_text(item)
-                    if text:
-                        return text
-        return "agent_end"
-    if kind in ("error", "auto_retry_start"):
-        return _extract_text(obj.get("error")) or _extract_text(obj) or kind
-    text = _extract_text(obj)
-    if text:
-        return text
-    if kind and kind not in ("message_update",):
-        return kind
-    return None
-
-
-def _claude_summary(obj: dict[str, Any]) -> str | None:
-    kind = str(obj.get("type") or "")
-    if kind == "stream_event":
-        event = obj.get("event")
-        if isinstance(event, dict):
-            text = _extract_text(event)
-            if text:
-                return text
-            nested_type = event.get("type")
-            if isinstance(nested_type, str) and nested_type:
-                return nested_type
-    if kind == "assistant":
-        message = obj.get("message") if isinstance(obj.get("message"), dict) else obj
-        content = message.get("content")
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict):
-                    if block.get("type") == "tool_use" and isinstance(block.get("name"), str):
-                        return f"tool:{block['name']}"
-                    text = _extract_text(block)
-                    if text:
-                        return text
-        text = _extract_text(message)
-        if text:
-            return text
-    if kind == "result":
-        if obj.get("is_error"):
-            return _extract_text(obj.get("result")) or "error"
-        text = _extract_text(obj.get("result")) or _extract_text(obj.get("text"))
-        if text:
-            return text
-        return "result"
-    if kind == "system":
-        subtype = obj.get("subtype")
-        return f"system:{subtype}" if subtype else "system"
-    if kind in ("user", "tool_result"):
-        text = _extract_text(obj)
-        if text:
-            return text
-    if kind in ("error",):
-        return _extract_text(obj.get("error")) or _extract_text(obj.get("message")) or "error"
-    text = _extract_text(obj)
-    if text:
-        return text
-    if kind:
-        return kind
-    return None
-
-
-def _agy_summary(obj: dict[str, Any]) -> str | None:
-    kind = str(obj.get("type") or obj.get("event") or "")
-    status = obj.get("status")
-    if isinstance(status, str) and status.lower() in ("error", "failed", "failure"):
-        detail = obj.get("error") or obj.get("message") or obj.get("response") or status
-        return _extract_text(detail) or status
-    text = _extract_text(obj.get("response")) or _extract_text(obj.get("message"))
-    if isinstance(obj.get("content"), (str, list, dict)):
-        text = text or _extract_text(obj.get("content"))
-    if text:
-        return text
-    if kind:
-        return kind
-    if isinstance(status, str) and status:
-        return f"status:{status}"
-    return None
-
-
-def _quick_summary(obj: dict[str, Any]) -> str | None:
-    status = obj.get("status")
-    status_text = status.strip() if isinstance(status, str) and status.strip() else ""
-    if obj.get("ok") is True and status == "ok":
-        text = _extract_text(obj.get("text"))
-        return text or "status:ok"
-    detail = obj.get("error") or obj.get("message")
-    detail_text = detail.strip() if isinstance(detail, str) and detail.strip() else ""
-    if status_text and detail_text:
-        return f"{status_text}: {detail_text}"
-    if detail_text:
-        return detail_text
-    if status_text:
-        return f"status:{status_text}"
-    text = _extract_text(obj.get("text"))
-    if text:
-        return text
-    return None
-
-
-def _grok_summary(obj: dict[str, Any]) -> str | None:
-    kind = str(obj.get("type") or "")
-    subtype = obj.get("subtype")
-    subtype_text = subtype.strip() if isinstance(subtype, str) else ""
-    if kind == "system":
-        model = obj.get("model")
-        if subtype_text == "init":
-            return f"system:init {model}" if isinstance(model, str) and model else "system:init"
-        return f"system:{subtype_text}" if subtype_text else "system"
-    if kind == "thinking":
-        for key in ("text", "thinking", "delta", "content"):
-            text = _extract_text(obj.get(key))
-            if text:
-                return text
-        return f"thinking:{subtype_text}" if subtype_text else "thinking"
-    if kind == "tool_call":
-        tool = obj.get("name") or obj.get("tool") or obj.get("tool_name")
-        if isinstance(tool, dict):
-            tool = tool.get("name")
-        if isinstance(tool, str) and tool.strip():
-            return f"tool:{tool.strip()}"
-        return "tool_call"
-    if kind == "assistant":
-        message = obj.get("message")
-        text = _extract_text(message) if message is not None else ""
-        if not text:
-            text = _extract_text(obj.get("text"))
-        return text or "assistant"
-    if kind == "result":
-        if obj.get("is_error") is True:
-            detail = (
-                obj.get("error")
-                or obj.get("message")
-                or obj.get("result")
-                or obj.get("text")
-            )
-            return _extract_text(detail) or "result:error"
-        text = _extract_text(obj.get("result")) or _extract_text(obj.get("text"))
-        if text:
-            return text
-        return f"result:{subtype_text}" if subtype_text else "result"
-    if kind == "error":
-        return (
-            _extract_text(obj.get("error"))
-            or _extract_text(obj.get("message"))
-            or "error"
-        )
-    text = _extract_text(obj)
-    if text:
-        return text
-    return kind or None
+    proto = adapters.resolve_protocol(protocol)
+    try:
+        adapter = adapters.get_adapter(proto)
+    except ValueError:
+        return _adapter_base.extract_session_id(obj, sessions=sessions)
+    return adapter.extract_session_id(obj, sessions=sessions)
 
 
 def summarize_stream_line(protocol: str, line: str) -> tuple[str | None, str | None]:
@@ -542,36 +227,15 @@ def summarize_stream_line(protocol: str, line: str) -> tuple[str | None, str | N
             return None, None
         if not isinstance(protocol, str):
             return None, None
-        proto = protocol.strip().lower()
-        aliases = {
-            "ds": "deepseek", "deepseek_ro": "deepseek", "deepseek_rw": "deepseek",
-            "gemini_pi": "pi", "antigravity": "agy",
-            "agy_worker": "agy", "agy_ro": "agy", "agy_rw": "agy",
-            "aws_quick": "quick",
-            "grok": "grok", "grok_ro": "grok", "grok_rw": "grok",
-            "doubao": "doubao", "doubao_ro": "doubao", "doubao_rw": "doubao",
-            "codebuddy": "codebuddy", "codebuddy_ro": "codebuddy", "codebuddy_rw": "codebuddy",
-            "codex_ro": "codex", "codex_rw": "codex",
-            "claude_adb": "claude",
-        }
-        proto = aliases.get(proto, proto)
-        session_id = _extract_session_id(proto, obj)
-        if proto == "codex":
-            summary = _codex_summary(obj)
-        elif proto == "deepseek":
-            summary = _deepseek_summary(obj)
-        elif proto == "pi":
-            summary = _pi_summary(obj)
-        elif proto == "claude":
-            summary = _claude_summary(obj)
-        elif proto == "agy":
-            summary = _agy_summary(obj)
-        elif proto == "quick":
-            summary = _quick_summary(obj)
-        elif proto in ("grok", "doubao", "codebuddy"):
-            summary = _grok_summary(obj)
+        proto = adapters.resolve_protocol(protocol)
+        try:
+            adapter = adapters.get_adapter(proto)
+        except ValueError:
+            session_id = _adapter_base.extract_session_id(obj, sessions=sessions)
+            summary = _adapter_base.extract_event_text(obj) or None
         else:
-            summary = _extract_text(obj) or None
+            session_id = adapter.extract_session_id(obj, sessions=sessions)
+            summary = adapter.summarize_event(obj)
         summary = _clean_summary(summary)
         if summary is None and session_id is not None:
             summary = "会话已建立"

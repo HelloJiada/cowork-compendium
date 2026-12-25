@@ -236,6 +236,50 @@ class PiAdapter(ProviderAdapter):
         module = sessions or base.sessions_module
         return module.parse_pi_output(stdout_text)
 
+    def extract_session_id(self, obj: dict[str, Any], *, sessions: Any = None) -> str | None:
+        return base.extract_session_id(obj, allow_session_type_id=True, sessions=sessions)
+
+    def summarize_event(self, obj: dict[str, Any]) -> str | None:
+        kind = str(obj.get("type") or "")
+        if kind == "session":
+            return "session started"
+        if kind in ("message_update", "message_start", "message_end", "turn_end", "message"):
+            message = obj.get("message") if isinstance(obj.get("message"), dict) else obj
+            text = base.extract_event_text(message)
+            if kind == "message_end":
+                stop_reason = message.get("stopReason")
+                if stop_reason in ("error", "aborted"):
+                    detail = message.get("errorMessage") or stop_reason
+                    return f"message {stop_reason}: {detail}"
+            if text:
+                return text
+            if isinstance(message, dict) and message.get("role"):
+                return f"message {message.get('role')}"
+        if kind in ("tool_execution_start", "tool_execution_end", "tool_call"):
+            name = obj.get("toolName") or obj.get("tool_name") or obj.get("name")
+            if isinstance(name, str) and name:
+                args = obj.get("args")
+                if isinstance(args, str) and args.strip():
+                    return f"tool:{name} {args.strip()}"
+                return f"tool:{name}"
+        if kind == "agent_end":
+            messages = obj.get("messages")
+            if isinstance(messages, list):
+                for item in reversed(messages):
+                    if isinstance(item, dict) and item.get("role") == "assistant":
+                        text = base.extract_event_text(item)
+                        if text:
+                            return text
+            return "agent_end"
+        if kind in ("error", "auto_retry_start"):
+            return base.extract_event_text(obj.get("error")) or base.extract_event_text(obj) or kind
+        text = base.extract_event_text(obj)
+        if text:
+            return text
+        if kind and kind not in ("message_update",):
+            return kind
+        return None
+
     def parse_timeout_output(self, stdout, *, output_file=None, sessions=None):
         if not isinstance(stdout, str):
             return {}

@@ -203,5 +203,52 @@ class CodexAdapter(ProviderAdapter):
         module = sessions or base.sessions_module
         return module.parse_codex_output(stdout_text, output_file)
 
+    def summarize_event(self, obj: dict) -> str | None:
+        kind = str(obj.get("type") or "")
+        item = obj.get("item")
+        if isinstance(item, dict):
+            item_type = str(item.get("type") or "")
+            text = base.extract_event_text(item)
+            if text:
+                if item_type in ("command_execution", "command"):
+                    command = item.get("command")
+                    if isinstance(command, str) and command.strip() and command.strip() not in text:
+                        return f"$ {command.strip()} :: {text}"
+                    if isinstance(command, list) and command:
+                        return f"$ {' '.join(str(x) for x in command)} :: {text}"
+                return text
+            if item_type:
+                return f"item:{item_type}"
+        if kind == "turn.completed":
+            usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else None
+            if usage:
+                return (
+                    "turn.completed usage "
+                    f"in={usage.get('input_tokens', 0)} "
+                    f"cached={usage.get('cached_input_tokens', 0)} "
+                    f"out={usage.get('output_tokens', 0)}"
+                )
+            return "turn.completed"
+        if kind in ("turn.started", "thread.started"):
+            return kind.replace(".", " ")
+        if kind == "error":
+            return base.extract_event_text(obj.get("error")) or base.extract_event_text(obj.get("message")) or "error"
+        if kind == "event_msg":
+            payload = obj.get("payload")
+            if isinstance(payload, dict):
+                ptype = str(payload.get("type") or "")
+                if ptype == "token_count":
+                    return "token_count"
+                text = base.extract_event_text(payload)
+                if text:
+                    return text
+                if ptype:
+                    return f"event:{ptype}"
+        for key in ("text", "message", "error", "delta"):
+            text = base.extract_event_text(obj.get(key))
+            if text:
+                return text
+        return None
+
 def build_headless_command(*args, **kwargs):
     return CodexAdapter().build_headless_command(*args, **kwargs)

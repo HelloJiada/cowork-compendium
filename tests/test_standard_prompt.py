@@ -33,27 +33,29 @@ class StandardPromptTests(unittest.TestCase):
             set(self.cfg["members"]),
             {"agy_worker", "claude", "codex", "deepseek", "aws_quick", "grok", "doubao", "codebuddy"},
         )
-        self.assertEqual(set(self.cfg["task_kinds"]), {"planning", "doc_review", "second_opinion"})
-        for exempt_kind in ("deterministic", "research", "script", "code", "writing"):
+        self.assertEqual(set(self.cfg["task_kinds"]), {"doc_review", "second_opinion"})
+        for exempt_kind in ("deterministic", "research", "script", "code", "writing", "planning"):
             self.assertNotIn(exempt_kind, self.cfg["task_kinds"])
 
     def test_read_write_and_read_only_prefix_selection(self) -> None:
-        # Write-capable members (including canonical "codex") get read_write_prefix on planning
-        for member in ("claude", "claude_adb", "codex", "codex_rw"):
-            out = dispatch.apply_standard_prompt(member, "规划重构方案", task_kind="planning", team=self.team)
-            self.assertTrue(out.startswith(self.rw_prefix), f"{member} should get read_write_prefix")
-            self.assertTrue(out.endswith("规划重构方案"))
-
-        # code / script / writing are exempt from verbose prefix to save tokens
-        for kind in ("code", "script", "writing"):
+        # planning / code / script / writing are exempt from verbose prefix to save tokens
+        for kind in ("planning", "code", "script", "writing"):
             self.assertEqual(
                 dispatch.apply_standard_prompt("codex_rw", "重构派单模块", task_kind=kind, team=self.team),
                 "重构派单模块",
             )
 
+        # Write-capable members get read_write_prefix when read_only=False is explicitly requested
+        for member in ("claude", "claude_adb", "codex", "codex_rw"):
+            out = dispatch.apply_standard_prompt(
+                member, "审阅并修复文档", task_kind="doc_review", read_only=False, team=self.team
+            )
+            self.assertTrue(out.startswith(self.rw_prefix), f"{member} should get read_write_prefix")
+            self.assertTrue(out.endswith("审阅并修复文档"))
+
         # Read-only members always get read_only_prefix
         for member in ("codex_ro", "deepseek"):
-            out = dispatch.apply_standard_prompt(member, "审查架构提案", task_kind="planning", team=self.team)
+            out = dispatch.apply_standard_prompt(member, "审查架构提案", task_kind="doc_review", team=self.team)
             self.assertTrue(out.startswith(self.ro_prefix), f"{member} should get read_only_prefix")
             self.assertIn("只读权限，严禁修改文件", out)
 
@@ -122,7 +124,9 @@ class StandardPromptTests(unittest.TestCase):
         self.assertEqual(ro_once, ro_twice)
 
         # S2 fix: cross-mode reuse normalizes RO -> RW and RW -> RO
-        ro_to_rw = dispatch.apply_standard_prompt("codex_rw", ro_once, task_kind="planning", team=self.team)
+        ro_to_rw = dispatch.apply_standard_prompt(
+            "codex_rw", ro_once, task_kind="doc_review", read_only=False, team=self.team
+        )
         self.assertTrue(ro_to_rw.startswith(self.rw_prefix))
         self.assertNotIn("只读权限，严禁修改文件", ro_to_rw)
         self.assertTrue(ro_to_rw.endswith("审阅第80章"))
@@ -178,7 +182,7 @@ class StandardPromptTests(unittest.TestCase):
             self.assertFalse(run.called)
 
             # Complex task injects read_only_prefix for codex_ro
-            ok = dispatch.dispatch_cli("codex_ro", "请审阅总纲", task_kind="planning", task_profile="requirements", terminal=False)
+            ok = dispatch.dispatch_cli("codex_ro", "请审阅总纲", task_kind="doc_review", task_profile="doc_review", terminal=False)
             self.assertEqual(ok, "done")
             sent_prompt = run.call_args.args[0][-1]
             self.assertTrue(sent_prompt.startswith(self.ro_prefix))
@@ -187,9 +191,9 @@ class StandardPromptTests(unittest.TestCase):
             # claude with add_dirs & allowed_tools preserves '--' sentinel right before injected prompt
             ok_claude = dispatch.dispatch_cli(
                 "claude",
-                "制定重构规划",
+                "审阅文档",
                 reviewer="deepseek",
-                task_kind="planning", task_profile="requirements",
+                task_kind="doc_review", task_profile="doc_review",
                 add_dirs=["/tmp"],
                 allowed_tools=["Read"],
                 terminal=False,
@@ -197,11 +201,11 @@ class StandardPromptTests(unittest.TestCase):
             self.assertEqual(ok_claude, "done")
             argv = run.call_args.args[0]
             self.assertEqual(argv[-2], "--")
-            self.assertTrue(argv[-1].startswith(self.rw_prefix))
+            self.assertTrue(argv[-1].startswith(self.ro_prefix))
 
             # skip_standard_prompt=True leaves prompt verbatim
             ok2 = dispatch.dispatch_cli(
-                "codex_ro", "请审阅总纲", task_kind="planning", task_profile="requirements", skip_standard_prompt=True, terminal=False
+                "codex_ro", "请审阅总纲", task_kind="doc_review", task_profile="doc_review", skip_standard_prompt=True, terminal=False
             )
             self.assertEqual(ok2, "done")
             self.assertEqual(run.call_args.args[0][-1], "请审阅总纲")
@@ -250,8 +254,7 @@ class StandardPromptTests(unittest.TestCase):
         async def run_checks() -> None:
             with patch.object(mcp_server._dispatch, "dispatch_cli", return_value="ok") as d_cli, \
                  patch.object(mcp_server._dispatch, "dispatch_deepseek", return_value="ok") as d_deepseek, \
-                 patch.object(mcp_server._reviews, "start_job", return_value={"job_id": "j1"}) as s_job, \
-                 patch.object(mcp_server._reviews, "start", return_value={"review_id": "r1"}) as s_rev:
+                 patch.object(mcp_server._reviews, "start_job", return_value={"job_id": "j1"}) as s_job:
                 await mcp_server.dispatch_cli(
                     "codex_ro", "p", task_kind="doc_review", skip_standard_prompt=True
                 )
@@ -267,11 +270,6 @@ class StandardPromptTests(unittest.TestCase):
 
                 await mcp_server.start_deepseek_job("t", author="codex", task_kind="doc_review", skip_standard_prompt=True)
                 self.assertTrue(s_job.call_args.kwargs["skip_standard_prompt"])
-
-                await mcp_server.start_codex_review(
-                    "p", task_kind="doc_review", skip_standard_prompt=True
-                )
-                self.assertTrue(s_rev.call_args.kwargs["skip_standard_prompt"])
 
         asyncio.run(run_checks())
 

@@ -25,11 +25,136 @@ from ..taxonomy import (
 )
 
 logger = logging.getLogger("cowork.dispatch")
+SUMMARY_MAX_CHARS = 160
+_SESSION_ID_KEYS = (
+    "session_id", "thread_id", "conversation_id", "sessionId", "sessionID",
+    "conversationId", "threadId",
+)
 
 
 # ---------------------------------------------------------------------------
 # Cross-protocol stateless utilities
 # ---------------------------------------------------------------------------
+
+def clean_summary(text: Any, *, max_chars: int = SUMMARY_MAX_CHARS) -> str | None:
+    if not isinstance(text, str):
+        return None
+    collapsed = " ".join(text.replace("\r", " ").replace("\n", " ").split())
+    if not collapsed:
+        return None
+    if len(collapsed) > max_chars:
+        collapsed = collapsed[: max_chars - 1].rstrip() + "…"
+    return collapsed
+
+
+def extract_event_text(value: Any, *, depth: int = 0) -> str:
+    if depth > 4 or value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("text", "content", "message", "result", "response", "delta", "summary", "last_agent_message"):
+            if key in value:
+                found = extract_event_text(value[key], depth=depth + 1)
+                if found:
+                    return found
+        return ""
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, dict):
+                kind = item.get("type")
+                if kind in ("tool_use", "tool_call", "function_call"):
+                    name = item.get("name") or item.get("tool_name")
+                    if isinstance(name, str) and name:
+                        parts.append(f"tool:{name}")
+                        continue
+                if kind in ("tool_result",):
+                    continue
+            text = extract_event_text(item, depth=depth + 1)
+            if text:
+                parts.append(text)
+        return " ".join(parts)
+    return ""
+
+
+def extract_session_id(
+    obj: dict[str, Any],
+    *,
+    allow_session_type_id: bool = False,
+    sessions: Any = None,
+) -> str | None:
+    is_valid = (sessions or sessions_module).is_valid_session_id
+    for key in _SESSION_ID_KEYS:
+        value = obj.get(key)
+        if is_valid(value):
+            return value
+    if allow_session_type_id and obj.get("type") == "session":
+        value = obj.get("id")
+        if is_valid(value):
+            return value
+    for key in ("data", "thread", "conversation", "session", "message", "result"):
+        nested = obj.get(key)
+        if isinstance(nested, dict):
+            for ident_key in _SESSION_ID_KEYS + ("id",):
+                value = nested.get(ident_key)
+                if is_valid(value):
+                    return value
+    return None
+
+
+def summarize_stream_json_event(obj: dict[str, Any]) -> str | None:
+    """Summarize stream-json NDJSON events shared by grok/doubao/codebuddy."""
+    kind = str(obj.get("type") or "")
+    subtype = obj.get("subtype")
+    subtype_text = subtype.strip() if isinstance(subtype, str) else ""
+    if kind == "system":
+        model = obj.get("model")
+        if subtype_text == "init":
+            return f"system:init {model}" if isinstance(model, str) and model else "system:init"
+        return f"system:{subtype_text}" if subtype_text else "system"
+    if kind == "thinking":
+        for key in ("text", "thinking", "delta", "content"):
+            text = extract_event_text(obj.get(key))
+            if text:
+                return text
+        return f"thinking:{subtype_text}" if subtype_text else "thinking"
+    if kind == "tool_call":
+        tool = obj.get("name") or obj.get("tool") or obj.get("tool_name")
+        if isinstance(tool, dict):
+            tool = tool.get("name")
+        if isinstance(tool, str) and tool.strip():
+            return f"tool:{tool.strip()}"
+        return "tool_call"
+    if kind == "assistant":
+        message = obj.get("message")
+        text = extract_event_text(message) if message is not None else ""
+        if not text:
+            text = extract_event_text(obj.get("text"))
+        return text or "assistant"
+    if kind == "result":
+        if obj.get("is_error") is True:
+            detail = (
+                obj.get("error")
+                or obj.get("message")
+                or obj.get("result")
+                or obj.get("text")
+            )
+            return extract_event_text(detail) or "result:error"
+        text = extract_event_text(obj.get("result")) or extract_event_text(obj.get("text"))
+        if text:
+            return text
+        return f"result:{subtype_text}" if subtype_text else "result"
+    if kind == "error":
+        return (
+            extract_event_text(obj.get("error"))
+            or extract_event_text(obj.get("message"))
+            or "error"
+        )
+    text = extract_event_text(obj)
+    if text:
+        return text
+    return kind or None
 
 def jsonl_rows(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
@@ -276,6 +401,13 @@ class ProviderAdapter(ABC):
     ) -> dict[str, Any]:
         return {}
 
+    # -- live monitor event summarization ------------------------------------
+    def extract_session_id(self, obj: dict[str, Any], *, sessions: Any = None) -> str | None:
+        return extract_session_id(obj, sessions=sessions)
+
+    def summarize_event(self, obj: dict[str, Any]) -> str | None:
+        return extract_event_text(obj) or None
+
     # -- headless command hooks ---------------------------------------------
     def uses_model_suffix_effort(self, spec: dict[str, Any]) -> bool:
         return False
@@ -333,6 +465,20 @@ class ProviderAdapter(ABC):
         sessions: Any = None,
     ) -> tuple[list[str], list[str], list[str]]:
         raise NotImplementedError
+
+    def update_command_prompt(
+        self,
+        command: list[str],
+        *,
+        executable: str | None = None,
+        prompt: str | None = None,
+    ) -> list[str]:
+        """In-place update executable and/or prompt in an assembled command."""
+        if executable is not None and command:
+            command[0] = executable
+        if prompt is not None and command:
+            command[-1] = prompt
+        return command
 
     def assemble_command(
         self,
@@ -515,6 +661,8 @@ def build_cli_command_pipeline(
         effort_meta = "default"
 
     meta = {"model": model_meta, "effort": effort_meta}
+    if selected_model_id is not None:
+        meta["model_id"] = selected_model_id
     if is_dynamic_effort:
         meta["effective_effort"] = None if is_non_reasoning else selected
     elif "fixed_effort" in cli_cfg:
