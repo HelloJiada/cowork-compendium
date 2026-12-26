@@ -166,18 +166,29 @@ class CodexAdapter(ProviderAdapter):
         extra_flags: list[str] = []
         if resume_id is not None:
             sessions_mod.validate_session_id(resume_id, "resume_session_id")
+            args = list(base_args)
             removed_sandbox = None
-            if "--sandbox" in base_args:
-                idx = base_args.index("--sandbox")
-                if idx + 1 < len(base_args):
-                    removed_sandbox = base_args[idx + 1]
-                    base_args = base_args[:idx] + base_args[idx + 2:]
+            while "--sandbox" in args:
+                idx = args.index("--sandbox")
+                if idx + 1 < len(args):
+                    removed_sandbox = args[idx + 1]
+                    args = args[:idx] + args[idx + 2:]
                 else:
-                    base_args = base_args[:idx]
-            if base_args and base_args[0] == "exec":
-                base_args = ["exec", "resume"] + base_args[1:]
+                    args = args[:idx]
+            if removed_sandbox is None and isinstance(spec, dict):
+                spec_base = list(spec.get("base_args") or ())
+                if "--sandbox" in spec_base:
+                    s_idx = spec_base.index("--sandbox")
+                    if s_idx + 1 < len(spec_base):
+                        removed_sandbox = spec_base[s_idx + 1]
+            if len(args) >= 2 and args[0] == "exec" and args[1] == "resume":
+                base_args = args
+            elif args and args[0] == "exec":
+                base_args = ["exec", "resume"] + args[1:]
+            elif args and args[0] == "resume":
+                base_args = ["exec"] + args
             else:
-                base_args = ["exec", "resume"] + base_args
+                base_args = ["exec", "resume"] + args
             if removed_sandbox:
                 extra_flags.extend(["-c", f'sandbox_mode="{removed_sandbox}"'])
             session_flags = ["--json", "-o", output_file, resume_id]
@@ -188,7 +199,20 @@ class CodexAdapter(ProviderAdapter):
     def build_interactive_command(
         self, *, executable, meta, cwd, session_id, resume=False, resume_file=None,
     ) -> str:
+        meta = meta or {}
+        member = str(meta.get("member") or meta.get("worker") or "").strip()
+        mode = str(meta.get("mode") or "").strip()
+        if (member == "codex_ro" and mode == "workspace-write") or (
+            member == "codex_rw" and mode == "read-only"
+        ):
+            raise ValueError(
+                f"Codex 交互接管成员与读写模式冲突，拒绝接管: member={member!r}, mode={mode!r}"
+            )
         args = [str(executable or "codex")]
+        if member == "codex_rw" or (not member and mode == "workspace-write"):
+            args.extend(["-s", "workspace-write"])
+        else:
+            args.extend(["-s", "read-only"])
         model = meta.get("model")
         effort = meta.get("effective_effort")
         if isinstance(model, str) and model:
@@ -196,6 +220,7 @@ class CodexAdapter(ProviderAdapter):
         if isinstance(effort, str) and effort:
             args.extend(["-c", f'model_reasoning_effort="{effort}"'])
         if resume:
+            base.sessions_module.validate_session_id(session_id)
             args.extend(["resume", session_id])
         return f"cd -- {shlex.quote(cwd)} && exec {shlex.join(args)}"
 

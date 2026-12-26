@@ -198,11 +198,14 @@ class AgyAdapter(ProviderAdapter):
         args = [str(executable or "agy"), *mode_args]
         model = meta.get("model")
         effort = meta.get("effective_effort")
-        if isinstance(model, str) and model:
+        has_model = isinstance(model, str) and bool(model)
+        if has_model:
             args.extend(["--model", model])
         if isinstance(effort, str) and effort:
-            args.extend(["--effort", effort])
+            if not (has_model and model.lower().endswith(f"-{effort.lower()}")):
+                args.extend(["--effort", effort])
         if resume:
+            base.sessions_module.validate_session_id(session_id)
             args.extend(["--resume", session_id])
         return f"cd -- {shlex.quote(cwd)} && exec {shlex.join(args)}"
 

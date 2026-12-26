@@ -16,16 +16,21 @@ from pathlib import Path
 from . import budget, cli, config, monitor, pm, provider_quota, quota, router
 
 _AGY_TRANSCRIPT_LOCK = threading.Lock()
-# path_str -> (mtime_ns, size, list[(timestamp_epoch, day_str, uncached_in, cached_in, out_tok)])
-_AGY_TRANSCRIPT_CACHE: dict[str, tuple[int, int, list[tuple[float, str, int, int, int]]]] = {}
+# path_str -> (st_ino, st_mtime_ns, st_size, byte_offset, list[(timestamp_epoch, day_str, uncached_in, cached_in, out_tok)])
+_AGY_TRANSCRIPT_CACHE: dict[
+    str, tuple[int, int, int, int, list[tuple[float, str, int, int, int]]]
+] = {}
 _AGY_SIG_CACHE: tuple[float, tuple[int, int, int]] = (0.0, (0, 0, 0))
 
 
 def _is_test_runner() -> bool:
-    if "pytest" in sys.modules:
+    if quota._TEST_SUITE_ACTIVE or "pytest" in sys.modules:
         return True
     main_mod = sys.modules.get("__main__")
-    return getattr(main_mod, "__package__", None) == "unittest"
+    if getattr(main_mod, "__package__", None) == "unittest":
+        return True
+    main_file = getattr(main_mod, "__file__", None)
+    return isinstance(main_file, str) and Path(main_file).name.startswith("test_")
 
 
 def _antigravity_brain_dir() -> Path | None:
@@ -42,13 +47,12 @@ def _antigravity_brain_dir() -> Path | None:
         return None
 
 
-def _parse_antigravity_transcript_usage(path: Path) -> list[tuple[float, str, int, int, int]]:
+def _parse_antigravity_transcript_bytes(raw_bytes: bytes) -> list[tuple[float, str, int, int, int]]:
     rows: list[tuple[float, str, int, int, int]] = []
-    try:
-        raw = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
+    if not raw_bytes:
         return rows
-    for line in raw.splitlines():
+    text = raw_bytes.decode("utf-8", errors="ignore")
+    for line in text.splitlines():
         if '"input_tokens"' not in line and '"output_tokens"' not in line:
             continue
         try:
@@ -74,6 +78,68 @@ def _parse_antigravity_transcript_usage(path: Path) -> list[tuple[float, str, in
     return rows
 
 
+def _parse_antigravity_transcript_usage(
+    path: Path,
+    *,
+    st: os.stat_result | None = None,
+) -> list[tuple[float, str, int, int, int]]:
+    try:
+        stat_res = st if st is not None else path.stat()
+    except OSError:
+        return []
+    key = str(path)
+    with _AGY_TRANSCRIPT_LOCK:
+        cached_entry = _AGY_TRANSCRIPT_CACHE.get(key)
+    if (
+        cached_entry is not None
+        and len(cached_entry) == 5
+        and cached_entry[0] == stat_res.st_ino
+        and cached_entry[1] == stat_res.st_mtime_ns
+        and cached_entry[2] == stat_res.st_size
+    ):
+        return list(cached_entry[4])
+
+    base_offset = 0
+    base_rows: list[tuple[float, str, int, int, int]] = []
+    if (
+        cached_entry is not None
+        and len(cached_entry) == 5
+        and cached_entry[0] == stat_res.st_ino
+        and stat_res.st_size >= cached_entry[2]
+        and stat_res.st_size > cached_entry[3]
+    ):
+        base_offset = cached_entry[3]
+        base_rows = list(cached_entry[4])
+
+    try:
+        with path.open("rb") as handle:
+            if base_offset > 0:
+                handle.seek(base_offset)
+            chunk = handle.read()
+    except OSError:
+        return list(base_rows)
+
+    last_nl = chunk.rfind(b"\n")
+    if last_nl == -1:
+        new_offset = base_offset
+        merged_rows = base_rows
+    else:
+        complete = chunk[: last_nl + 1]
+        new_offset = base_offset + last_nl + 1
+        added_rows = _parse_antigravity_transcript_bytes(complete)
+        merged_rows = [*base_rows, *added_rows] if base_rows else added_rows
+
+    with _AGY_TRANSCRIPT_LOCK:
+        _AGY_TRANSCRIPT_CACHE[key] = (
+            stat_res.st_ino,
+            stat_res.st_mtime_ns,
+            stat_res.st_size,
+            new_offset,
+            list(merged_rows),
+        )
+    return list(merged_rows)
+
+
 def _antigravity_recent_usage_rows(*, now: datetime | None = None) -> list[tuple[float, str, int, int, int]]:
     """Read-only numeric usage rows from local Antigravity transcripts modified within 26h."""
     brain_dir = _antigravity_brain_dir()
@@ -97,14 +163,7 @@ def _antigravity_recent_usage_rows(*, now: datetime | None = None) -> list[tuple
             continue
         key = str(transcript)
         seen_keys.add(key)
-        with _AGY_TRANSCRIPT_LOCK:
-            cached_entry = _AGY_TRANSCRIPT_CACHE.get(key)
-        if cached_entry is not None and cached_entry[0] == st.st_mtime_ns and cached_entry[1] == st.st_size:
-            file_rows = cached_entry[2]
-        else:
-            file_rows = _parse_antigravity_transcript_usage(transcript)
-            with _AGY_TRANSCRIPT_LOCK:
-                _AGY_TRANSCRIPT_CACHE[key] = (st.st_mtime_ns, st.st_size, file_rows)
+        file_rows = _parse_antigravity_transcript_usage(transcript, st=st)
         if file_rows:
             rows.extend(file_rows)
     if seen_keys:
@@ -306,6 +365,7 @@ def build_overview_payload(*, day: str | None = None, runs_limit: int = 30, live
     quota_snap = quota.list_cooldowns(prune=False)
     cooldowns = quota_snap.get("active") if isinstance(quota_snap.get("active"), Mapping) else {}
     dynamic_low = quota_snap.get("low_quota") if isinstance(quota_snap.get("low_quota"), Mapping) else {}
+    member_modes = quota_snap.get("member_modes") if isinstance(quota_snap.get("member_modes"), Mapping) else {}
     low_map = quota.effective_low_quota(team, dynamic_low=dict(dynamic_low))
     availability = quota.member_availability(
         team, cooldowns=dict(cooldowns), dynamic_low=dict(dynamic_low),
@@ -351,6 +411,16 @@ def build_overview_payload(*, day: str | None = None, runs_limit: int = 30, live
         )
         cooldown = cooldowns.get(key)
         low_info = low_map.get(key)
+        mode_raw = member_modes.get(key)
+        active_mode = (
+            {
+                "mode": mode_raw.get("mode"),
+                "reset_at": mode_raw.get("reset_at"),
+                "fallback_mode": mode_raw.get("fallback_mode", "cost_effective"),
+            }
+            if isinstance(mode_raw, Mapping)
+            else None
+        )
         official_info = official_quotas.get(key) or (
             official_quotas.get("antigravity") if key == "agy_worker" else None
         )
@@ -359,6 +429,7 @@ def build_overview_payload(*, day: str | None = None, runs_limit: int = 30, live
             "paused": bool(entry.get("paused")), "paused_reason": entry.get("paused_reason"),
             "cooldown": cooldown,
             "low_quota": low_info,
+            "active_mode": active_mode,
             "availability": availability.get(key),
             "is_pm": key == status["pm"],
             "today": member_today,
@@ -855,14 +926,16 @@ def _signature() -> tuple:
         snap = quota.list_cooldowns(prune=False)
         active = snap.get("active")
         active_low = snap.get("low_quota")
+        active_modes = snap.get("member_modes")
     except (OSError, ValueError, TypeError):
         active = {}
         active_low = {}
+        active_modes = {}
     cooldown_snapshot = tuple(sorted(
         (key, value.get("reset_at") if isinstance(value, dict) else None)
         for key, value in (active.items() if isinstance(active, dict) else ())
     ))
-    low_snapshot = tuple(sorted(
+    low_entries = tuple(sorted(
         (
             key,
             value.get("reason") if isinstance(value, dict) else None,
@@ -870,6 +943,15 @@ def _signature() -> tuple:
         )
         for key, value in (active_low.items() if isinstance(active_low, dict) else ())
     ))
+    mode_entries = tuple(sorted(
+        (
+            key,
+            value.get("mode") if isinstance(value, dict) else None,
+            value.get("reset_at") if isinstance(value, dict) else None,
+        )
+        for key, value in (active_modes.items() if isinstance(active_modes, dict) else ())
+    ))
+    low_snapshot = (*low_entries, *mode_entries) if mode_entries else low_entries
     result.append(cooldown_snapshot)
     result.append(low_snapshot)
     result.append(monitor.running_liveness_signature())

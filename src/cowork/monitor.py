@@ -6,6 +6,8 @@ State lives under ``STATE_DIR / "monitor"`` and can be isolated in tests with
 
 from __future__ import annotations
 
+import ctypes
+import errno
 import fcntl
 import json
 import logging
@@ -15,6 +17,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -495,6 +498,22 @@ def record_run_end(
         return dict(existing)
 
 
+def _darwin_pid_is_dead_or_zombie(pid: int) -> bool | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        # PROC_PIDTBSDSHORTINFO = 13 (struct proc_bsdshortinfo = 64 bytes; pbsi_status at index 3, SZOMB = 5)
+        buf = (ctypes.c_uint32 * 16)()
+        ctypes.set_errno(0)
+        ret = libc.proc_pidinfo(int(pid), 13, ctypes.c_uint64(0), ctypes.byref(buf), ctypes.sizeof(buf))
+        if ret <= 0:
+            return True if ctypes.get_errno() == errno.ESRCH else None
+        return bool(buf[3] == 5)
+    except Exception:
+        return None
+
+
 def _pid_alive(pid: int) -> bool:
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
@@ -506,6 +525,9 @@ def _pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+    darwin_dead = _darwin_pid_is_dead_or_zombie(pid)
+    if darwin_dead is not None:
+        return not darwin_dead
     if shutil.which("ps"):
         try:
             proc = subprocess.run(

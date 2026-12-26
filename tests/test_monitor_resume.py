@@ -25,19 +25,6 @@ from cowork import budget, cli, dispatch, monitor, sessions
 from tests._helpers import patch_unpaused_team
 
 
-def _pid_running(pid: int) -> bool:
-    """Check local process liveness without relying on external ps permissions."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
 class StreamSummaryTests(unittest.TestCase):
     def test_five_protocols_parse_summary_and_session(self):
         cases = [
@@ -186,7 +173,16 @@ class StreamingCommandTests(unittest.TestCase):
             deadline = time.time() + 3
             alive = True
             while time.time() < deadline:
-                alive = _pid_running(child_pid)
+                try:
+                    probe = subprocess.run(
+                        ["ps", "-p", str(child_pid), "-o", "stat="],
+                        capture_output=True,
+                        text=True,
+                    )
+                    state = probe.stdout.strip()
+                    alive = bool(state) and not state.startswith("Z")
+                except PermissionError:
+                    alive = monitor._pid_alive(child_pid)
                 if not alive:
                     break
                 time.sleep(0.05)

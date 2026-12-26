@@ -219,7 +219,8 @@ def apply_standard_prompt(
 
 
 def _cli_specs(team: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
-    data = load_team() if team is None else team
+    raw_data = load_team() if team is None else team
+    data = quota.apply_member_modes(raw_data)
     specs: dict[str, dict[str, Any]] = {}
     for ident, member in data["members"].items():
         cli_cfg = member.get("cli")
@@ -227,6 +228,8 @@ def _cli_specs(team: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
             continue
         if ident == "deepseek":
             continue
+        active_mode = member.get("_active_member_mode")
+        mode_extra = {"member_mode": str(active_mode)} if active_mode else {}
         exe = expand_path(cli_cfg.get("default_path")) or cli_cfg["executable"]
         variants = cli_cfg.get("variants") or {}
         if "base_args" in cli_cfg:
@@ -236,6 +239,7 @@ def _cli_specs(team: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
                 "default_path": exe,
                 "base_args": list(cli_cfg["base_args"]),
                 "cli_cfg": cli_cfg,
+                **mode_extra,
             }
         for variant_name, variant_args in variants.items():
             specs[variant_name] = {
@@ -244,6 +248,7 @@ def _cli_specs(team: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
                 "default_path": exe,
                 "base_args": list(variant_args),
                 "cli_cfg": cli_cfg,
+                **mode_extra,
             }
     return specs
 
@@ -547,12 +552,32 @@ def subprocess_env() -> dict[str, str]:
         "/usr/local/bin",
         "/opt/homebrew/bin",
     ]
-    parts = [p for p in env.get("PATH", "").split(":") if p]
-    for p in extra_paths:
-        if p not in parts:
-            parts.insert(0, p)
-    env["PATH"] = ":".join(parts)
+    existing = [p for p in env.get("PATH", "").split(":") if p]
+    ordered: list[str] = []
+    for p in (*extra_paths, *existing):
+        if p and p not in ordered:
+            ordered.append(p)
+    env["PATH"] = ":".join(ordered)
     return env
+
+
+def _is_agy_ide_shim(path: str) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(4096)
+    except OSError:
+        return False
+    if not head.startswith(b"#!"):
+        return False
+    text = head.decode("utf-8", errors="ignore")
+    return (
+        "open -a Antigravity" in text
+        or 'open -a "Antigravity' in text
+        or "open -a 'Antigravity" in text
+        or "ELECTRON_RUN_AS_NODE=1" in text
+        or 'ELECTRON_RUN_AS_NODE="1"' in text
+        or "ELECTRON_RUN_AS_NODE='1'" in text
+    )
 
 
 def resolve_bin(name: str, env_override: str | None = None, default_path: str | None = None) -> str | None:
@@ -562,8 +587,21 @@ def resolve_bin(name: str, env_override: str | None = None, default_path: str | 
             return candidate
     expanded = expand_path(default_path)
     if expanded and os.path.isfile(expanded) and os.access(expanded, os.X_OK):
-        return expanded
-    return shutil.which(name, path=subprocess_env()["PATH"])
+        if not (name == "agy" and _is_agy_ide_shim(expanded)):
+            return expanded
+    search_path = subprocess_env()["PATH"]
+    if name == "agy":
+        seen: set[str] = set()
+        for folder in search_path.split(os.pathsep):
+            if not folder or folder in seen:
+                continue
+            seen.add(folder)
+            candidate = os.path.join(folder, name)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                if not _is_agy_ide_shim(candidate):
+                    return candidate
+        return None
+    return shutil.which(name, path=search_path)
 
 
 
@@ -749,7 +787,7 @@ def build_cli_command(
         raise ValueError(f"不支持的成员: {member}")
     spec = specs[member]
     adapter = _adapter_for_cli_spec(spec)
-    return adapter.build_headless_command(
+    command, meta = adapter.build_headless_command(
         member, prompt, executable, model, effort,
         spec=spec, task_kind=task_kind, session=session,
         add_dirs=add_dirs, allowed_tools=allowed_tools,
@@ -759,6 +797,9 @@ def build_cli_command(
         same_hypothesis_failures=same_hypothesis_failures,
         sessions=sessions, expand_path_fn=expand_path,
     )
+    if spec.get("member_mode"):
+        meta["member_mode"] = str(spec["member_mode"])
+    return command, meta
 
 
 
@@ -1022,7 +1063,7 @@ def validate_cli_dispatch(
     if _entry is None:
         identity = identity or sessions.get_active_main()
     entry = identity[0] if identity else (_entry or "")
-    team = load_team()
+    team = quota.apply_member_modes(load_team())
     _check_terminal_policy(team, member, terminal)
     if member in DEEPSEEK_CHANNELS:
         command, meta = _validate_deepseek_channel(

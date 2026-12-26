@@ -309,14 +309,16 @@ class DeepSeekAdapter(ProviderAdapter):
         self, *, executable, meta, cwd, session_id, resume=False, resume_file=None,
     ) -> str:
         # 2026-12-20 用户确认：交互终端模式接受全权限（不强制降为只读）。
-        dst_bin = executable or "ds"
+        meta = meta or {}
+        deepseek_bin = executable or "ds"
         effort = meta.get("effective_effort")
-        args = [str(dst_bin)]
-        if Path(dst_bin).name == "deepseek":
+        args = [str(deepseek_bin)]
+        if Path(deepseek_bin).name == "deepseek":
             args.extend(["--profile", "deepseek-tui"])
         if effort:
             args.extend(["--patch", str(DEEPSEEK_PATCH_DIR / f"{effort}.yml")])
         if resume:
+            base.sessions_module.validate_session_id(session_id)
             args.extend(["--resume", session_id])
         return f"cd -- {shlex.quote(cwd)} && exec {shlex.join(args)}"
 

@@ -1,6 +1,7 @@
 """Persistent member quota cooldowns used as dispatch hard gates."""
 from __future__ import annotations
 
+import copy
 import fcntl
 import errno
 import json
@@ -17,7 +18,82 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import STATE_DIR, load_team, resolve_member_id
 
-COOLDOWN_FILE = STATE_DIR / "quota_cooldowns.json"
+_DEFAULT_COOLDOWN_FILE = STATE_DIR / "quota_cooldowns.json"
+COOLDOWN_FILE = _DEFAULT_COOLDOWN_FILE
+_TEST_SUITE_ACTIVE = False
+_KEEP = object()
+
+AGY_MODE_PRESETS: dict[str, dict[str, Any]] = {
+    "cost_effective": {},
+    "high_quality": {
+        "default_model": "gemini-2.5-pro-high",
+        "default_effort": "high",
+        "model_by_task_kind": {
+            "script": "gemini-2.5-flash-medium",
+            "code": "gemini-2.5-pro-high",
+            "research": "gemini-2.5-pro-high",
+            "planning": "gemini-2.5-ultra-high",
+            "writing": "gemini-2.5-pro-high",
+            "novel_writing": "gemini-2.5-pro-high",
+            "doc_review": "gemini-2.5-ultra-high",
+            "second_opinion": "gemini-2.5-ultra-high",
+        },
+        "effort_by_task_kind": {
+            "script": "medium",
+            "code": "high",
+            "research": "high",
+            "planning": "high",
+            "writing": "high",
+            "novel_writing": "high",
+            "doc_review": "high",
+            "second_opinion": "high",
+        },
+        "task_profiles": {
+            "local": {"model": None, "effort": None},
+            "copy": {"model": "gemini-2.5-flash-medium", "effort": "medium"},
+            "extract": {"model": "gemini-2.5-flash-medium", "effort": "medium"},
+            "classify": {"model": "gemini-2.5-flash-medium", "effort": "medium"},
+            "organize": {"model": "gemini-2.5-flash-medium", "effort": "medium"},
+            "script": {"model": "gemini-2.5-flash-medium", "effort": "medium"},
+            "screenshot": {"model": "gemini-2.5-flash-medium", "effort": "medium"},
+            "document": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "simple_fix": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "research": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "development": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "reconstruction": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "design": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "requirements": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "code_review": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "doc_review": {"model": "gemini-2.5-pro-high", "effort": "high"},
+            "visual_acceptance": {"model": "gemini-2.5-ultra-high", "effort": "high"},
+            "technical_plan": {"model": "gemini-2.5-ultra-high", "effort": "high"},
+            "cross_module": {"model": "gemini-2.5-ultra-high", "effort": "high"},
+            "debug": {"model": "gemini-2.5-ultra-high", "effort": "high"},
+            "architecture": {"model": "gemini-2.5-ultra-high", "effort": "high"},
+            "core_review": {"model": "gemini-2.5-ultra-high", "effort": "high"},
+            "decision": {"model": "gemini-2.5-ultra-high", "effort": "high"},
+            "breakthrough": {"model": "gemini-2.5-ultra-high", "effort": "high"},
+        },
+    },
+}
+
+_DURATION_RE = re.compile(
+    r"^\s*(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_duration(raw: str) -> timedelta:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"无效的持续时长: {raw!r}（示例: 2d21h, 3h30m, 45m）")
+    match = _DURATION_RE.match(raw)
+    if match is None or not any(match.groups()):
+        raise ValueError(f"无效的持续时长: {raw!r}（示例: 2d21h, 3h30m, 45m）")
+    days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    delta = timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
+    if delta.total_seconds() <= 0:
+        raise ValueError(f"持续时长必须大于 0: {raw!r}")
+    return delta
 
 
 def _now(value: datetime | None) -> datetime:
@@ -84,12 +160,12 @@ def parse_reset_at(value: str, *, now: datetime | None = None) -> datetime:
     return result
 
 
-def _load_state(target: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def _load_full_state(target: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     target = _path(target)
     try:
         fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except FileNotFoundError:
-        return {}, {}
+        return {}, {}, {}
     try:
         with os.fdopen(fd, "r", encoding="utf-8") as stream:
             data = json.load(stream)
@@ -101,16 +177,33 @@ def _load_state(target: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         not isinstance(data, dict)
         or not isinstance(data.get("cooldowns", {}), dict)
         or not isinstance(data.get("low_quota", {}), dict)
+        or not isinstance(data.get("member_modes", {}), dict)
     ):
         raise ValueError(f"额度文件格式无效: {target}")
-    return data.get("cooldowns", {}), data.get("low_quota", {})
+    return (
+        data.get("cooldowns", {}),
+        data.get("low_quota", {}),
+        data.get("member_modes", {}),
+    )
 
 
-def _write_state(target: Path, cooldowns: dict[str, Any], low_quota: dict[str, Any] | None = None) -> None:
+def _load_state(target: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    cooldowns, low_quota, _ = _load_full_state(target)
+    return cooldowns, low_quota
+
+
+def _write_full_state(
+    target: Path,
+    cooldowns: dict[str, Any],
+    low_quota: dict[str, Any] | None = None,
+    member_modes: dict[str, Any] | None = None,
+) -> None:
     target = _path(target)
     payload: dict[str, Any] = {"cooldowns": cooldowns}
     if low_quota:
         payload["low_quota"] = low_quota
+    if member_modes:
+        payload["member_modes"] = member_modes
     dirfd = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
         try:
@@ -150,12 +243,29 @@ def _write_state(target: Path, cooldowns: dict[str, Any], low_quota: dict[str, A
         os.close(dirfd)
 
 
+def _write_state(
+    target: Path,
+    cooldowns: dict[str, Any],
+    low_quota: dict[str, Any] | None = None,
+    member_modes: Any = _KEEP,
+) -> None:
+    if member_modes is _KEEP:
+        try:
+            _, _, existing_modes = _load_full_state(target)
+        except (FileNotFoundError, ValueError):
+            existing_modes = {}
+        modes_to_write: dict[str, Any] | None = existing_modes or None
+    else:
+        modes_to_write = member_modes if isinstance(member_modes, dict) and member_modes else None
+    _write_full_state(target, cooldowns, low_quota, modes_to_write)
+
+
 def _write(target: Path, records: dict[str, Any]) -> None:
     try:
-        _, existing_low = _load_state(target)
+        _, existing_low, existing_modes = _load_full_state(target)
     except (FileNotFoundError, ValueError):
-        existing_low = {}
-    _write_state(target, records, existing_low or None)
+        existing_low, existing_modes = {}, {}
+    _write_full_state(target, records, existing_low or None, existing_modes or None)
 
 
 def _reset(record: Any, current: datetime) -> datetime | None:
@@ -193,6 +303,25 @@ def _filter_low_quota(records: dict[str, Any], current: datetime) -> tuple[dict[
     return active, discarded
 
 
+def _filter_member_modes(records: dict[str, Any], current: datetime) -> tuple[dict[str, Any], list[str]]:
+    active: dict[str, Any] = {}
+    discarded: list[str] = []
+    for member, record in records.items():
+        if not isinstance(record, dict):
+            discarded.append(member)
+            continue
+        mode = record.get("mode")
+        if not isinstance(mode, str) or mode not in AGY_MODE_PRESETS or mode == "cost_effective":
+            discarded.append(member)
+            continue
+        reset = _reset(record, current)
+        if reset is None or reset <= current:
+            discarded.append(member)
+        else:
+            active[member] = record
+    return active, discarded
+
+
 def set_cooldown(member: str, reset_at: str, reason: str = "", *, path: Path | None = None,
                  now: datetime | None = None, team: dict[str, Any] | None = None) -> dict[str, Any]:
     current = _now(now)
@@ -206,29 +335,32 @@ def set_cooldown(member: str, reset_at: str, reason: str = "", *, path: Path | N
         raise ValueError("重置时间已过；如需次日请显式传入日期")
     target = _path(path)
     with _locked(target):
-        records, low_records = _load_state(target)
+        records, low_records, mode_records = _load_full_state(target)
         records = {key: record for key, record in records.items()
                    if (r := _reset(record, current)) is not None and r > current}
         low_records, _ = _filter_low_quota(low_records, current)
+        mode_records, _ = _filter_member_modes(mode_records, current)
         result = {"ok": True, "member": canonical, "reset_at": reset.isoformat(),
                   "reason": str(reason), "recorded_at": current.isoformat()}
         records[canonical] = {k: result[k] for k in ("reset_at", "reason", "recorded_at")}
-        _write_state(target, records, low_records)
+        _write_full_state(target, records, low_records, mode_records)
     return result
 
 
-def clear_cooldown(member: str, *, path: Path | None = None, team: dict[str, Any] | None = None) -> dict[str, Any]:
+def clear_cooldown(member: str, *, path: Path | None = None, now: datetime | None = None,
+                   team: dict[str, Any] | None = None) -> dict[str, Any]:
     canonical = _canonical(member, team)
     target = _path(path)
     with _locked(target):
-        records, low_records = _load_state(target)
+        records, low_records, mode_records = _load_full_state(target)
         removed = records.pop(canonical, None) is not None
         if removed:
-            current = _now(None)
+            current = _now(now)
             records = {key: record for key, record in records.items()
                        if (reset := _reset(record, current)) is not None and reset > current}
             low_records, _ = _filter_low_quota(low_records, current)
-            _write_state(target, records, low_records)
+            mode_records, _ = _filter_member_modes(mode_records, current)
+            _write_full_state(target, records, low_records, mode_records)
     return {"ok": True, "member": canonical, "removed": removed}
 
 
@@ -249,29 +381,32 @@ def set_low_quota(member: str, reason: str = "", *, reset_at: str | datetime | N
         reset_iso = reset.isoformat()
     target = _path(path)
     with _locked(target):
-        cooldowns, low_records = _load_state(target)
+        cooldowns, low_records, mode_records = _load_full_state(target)
         cooldowns = {key: record for key, record in cooldowns.items()
                      if (r := _reset(record, current)) is not None and r > current}
         low_records, _ = _filter_low_quota(low_records, current)
+        mode_records, _ = _filter_member_modes(mode_records, current)
         result = {"ok": True, "member": canonical, "reason": str(reason).strip(),
                   "reset_at": reset_iso, "recorded_at": current.isoformat()}
         low_records[canonical] = {k: result[k] for k in ("reason", "reset_at", "recorded_at")}
-        _write_state(target, cooldowns, low_records)
+        _write_full_state(target, cooldowns, low_records, mode_records)
     return result
 
 
-def clear_low_quota(member: str, *, path: Path | None = None, team: dict[str, Any] | None = None) -> dict[str, Any]:
+def clear_low_quota(member: str, *, path: Path | None = None, now: datetime | None = None,
+                    team: dict[str, Any] | None = None) -> dict[str, Any]:
     canonical = _canonical(member, team)
     target = _path(path)
     with _locked(target):
-        cooldowns, low_records = _load_state(target)
+        cooldowns, low_records, mode_records = _load_full_state(target)
         removed = low_records.pop(canonical, None) is not None
         if removed:
-            current = _now(None)
+            current = _now(now)
             cooldowns = {key: record for key, record in cooldowns.items()
                          if (reset := _reset(record, current)) is not None and reset > current}
             low_records, _ = _filter_low_quota(low_records, current)
-            _write_state(target, cooldowns, low_records)
+            mode_records, _ = _filter_member_modes(mode_records, current)
+            _write_full_state(target, cooldowns, low_records, mode_records)
     return {"ok": True, "member": canonical, "removed": removed}
 
 
@@ -280,22 +415,218 @@ def list_low_quota(*, path: Path | None = None, now: datetime | None = None, pru
     target = _path(path)
     guard = _locked(target) if prune else _read_lock(target)
     with guard:
-        cooldowns, low_records = _load_state(target)
+        cooldowns, low_records, mode_records = _load_full_state(target)
         active, discarded = _filter_low_quota(low_records, current)
         if prune and discarded:
             cooldowns = {key: record for key, record in cooldowns.items()
                          if (r := _reset(record, current)) is not None and r > current}
-            _write_state(target, cooldowns, active)
+            active_modes, _ = _filter_member_modes(mode_records, current)
+            _write_full_state(target, cooldowns, active, active_modes)
     return {"ok": True, "path": str(target), "active": active,
             "expired_pruned": discarded if prune else []}
+
+
+def set_member_mode(
+    member: str,
+    mode: str,
+    *,
+    reset_at: str | datetime | None = None,
+    duration: str | None = None,
+    fallback_mode: str = "cost_effective",
+    reason: str = "",
+    path: Path | None = None,
+    now: datetime | None = None,
+    team: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    current = _now(now)
+    canonical = _canonical(member, team)
+    if canonical != "agy_worker":
+        raise ValueError(f"当前仅支持 agy_worker 动态模式切换，收到: {member!r} ({canonical!r})")
+    if not isinstance(mode, str) or (norm_mode := mode.strip()) not in AGY_MODE_PRESETS:
+        raise ValueError(f"不支持的成员模式: {mode!r}，允许值: {list(AGY_MODE_PRESETS)}")
+    if not isinstance(fallback_mode, str) or (norm_fallback := fallback_mode.strip()) not in AGY_MODE_PRESETS:
+        raise ValueError(f"不支持的回退模式: {fallback_mode!r}，允许值: {list(AGY_MODE_PRESETS)}")
+    if norm_mode == "cost_effective":
+        cleared = clear_member_mode(canonical, path=path, team=team)
+        return {
+            "ok": True,
+            "member": canonical,
+            "mode": "cost_effective",
+            "fallback_mode": "cost_effective",
+            "reset_at": None,
+            "removed": cleared["removed"],
+        }
+    has_reset = reset_at is not None and (not isinstance(reset_at, str) or bool(reset_at.strip()))
+    has_duration = duration is not None and (not isinstance(duration, str) or bool(duration.strip()))
+    if has_reset and has_duration:
+        raise ValueError("reset_at 与 duration 不能同时指定")
+    if not has_reset and not has_duration:
+        raise ValueError("定时模式切换必须指定 reset_at 或 duration 以确保到期自动恢复")
+    if has_duration:
+        if not isinstance(duration, str):
+            raise ValueError("duration 必须是字符串（如 2d21h, 3h30m, 45m）")
+        reset_dt = current + parse_duration(duration)
+    else:
+        reset_dt = parse_reset_at(reset_at, now=current) if isinstance(reset_at, str) else reset_at
+        if not isinstance(reset_dt, datetime):
+            raise ValueError("reset_at 必须是日期时间或 ISO-8601 字符串")
+        if reset_dt.tzinfo is None:
+            reset_dt = reset_dt.replace(tzinfo=current.tzinfo)
+        if reset_dt <= current:
+            raise ValueError("重置时间已过；如需次日请显式传入日期")
+    target = _path(path)
+    with _locked(target):
+        cooldowns, low_records, mode_records = _load_full_state(target)
+        cooldowns = {
+            key: record for key, record in cooldowns.items()
+            if (r := _reset(record, current)) is not None and r > current
+        }
+        low_records, _ = _filter_low_quota(low_records, current)
+        mode_records, _ = _filter_member_modes(mode_records, current)
+        result = {
+            "ok": True,
+            "member": canonical,
+            "mode": norm_mode,
+            "fallback_mode": norm_fallback,
+            "reset_at": reset_dt.isoformat(),
+            "reason": str(reason).strip(),
+            "recorded_at": current.isoformat(),
+        }
+        mode_records[canonical] = {
+            k: result[k]
+            for k in ("mode", "fallback_mode", "reset_at", "reason", "recorded_at")
+        }
+        _write_full_state(target, cooldowns, low_records, mode_records)
+    return result
+
+
+def clear_member_mode(
+    member: str,
+    *,
+    path: Path | None = None,
+    now: datetime | None = None,
+    team: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    canonical = _canonical(member, team)
+    target = _path(path)
+    with _locked(target):
+        cooldowns, low_records, mode_records = _load_full_state(target)
+        removed = mode_records.pop(canonical, None) is not None
+        if removed:
+            current = _now(now)
+            cooldowns = {
+                key: record for key, record in cooldowns.items()
+                if (reset := _reset(record, current)) is not None and reset > current
+            }
+            low_records, _ = _filter_low_quota(low_records, current)
+            mode_records, _ = _filter_member_modes(mode_records, current)
+            _write_full_state(target, cooldowns, low_records, mode_records)
+    return {"ok": True, "member": canonical, "removed": removed, "mode": "cost_effective"}
+
+
+def list_member_modes(
+    *,
+    path: Path | None = None,
+    now: datetime | None = None,
+    prune: bool = True,
+) -> dict[str, Any]:
+    current = _now(now)
+    target = _path(path)
+    guard = _locked(target) if prune else _read_lock(target)
+    with guard:
+        cooldowns, low_records, mode_records = _load_full_state(target)
+        active, discarded = _filter_member_modes(mode_records, current)
+        if prune and discarded:
+            cooldowns = {
+                key: record for key, record in cooldowns.items()
+                if (r := _reset(record, current)) is not None and r > current
+            }
+            active_low, _ = _filter_low_quota(low_records, current)
+            _write_full_state(target, cooldowns, active_low, active)
+    return {
+        "ok": True,
+        "path": str(target),
+        "active": active,
+        "expired_pruned": discarded if prune else [],
+    }
+
+
+def active_member_mode(
+    member: str,
+    *,
+    path: Path | None = None,
+    now: datetime | None = None,
+    team: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    if _is_test_runner_unisolated(path):
+        return None
+    canonical = _canonical(member, team)
+    modes = list_member_modes(path=path, now=now, prune=False)["active"]
+    record = modes.get(canonical)
+    return dict(record) if isinstance(record, dict) else None
+
+
+def apply_member_modes(
+    team: dict[str, Any],
+    *,
+    path: Path | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    if not isinstance(team, dict):
+        return team
+    members = team.get("members")
+    if not isinstance(members, dict) or "agy_worker" not in members:
+        return team
+    existing_agy = members.get("agy_worker")
+    if isinstance(existing_agy, dict) and existing_agy.get("_active_member_mode") == "high_quality":
+        return team
+    record = active_member_mode("agy_worker", path=path, now=now, team=team)
+    if not isinstance(record, dict) or record.get("mode") != "high_quality":
+        return team
+    preset = AGY_MODE_PRESETS["high_quality"]
+    copied = copy.deepcopy(team)
+    agy_member = copied["members"]["agy_worker"]
+    agy_member["_active_member_mode"] = "high_quality"
+    cli_cfg = agy_member.get("cli")
+    if not isinstance(cli_cfg, dict):
+        return copied
+    allowed = set(cli_cfg.get("allowed_models") or ())
+    cli_cfg["default_model"] = preset["default_model"]
+    cli_cfg["default_effort"] = preset["default_effort"]
+    if "model_by_task_kind" in cli_cfg:
+        cli_cfg["model_by_task_kind"] = {
+            kind: model
+            for kind, model in preset["model_by_task_kind"].items()
+            if not allowed or model in allowed
+        }
+    if "effort_by_task_kind" in cli_cfg:
+        cli_cfg["effort_by_task_kind"] = dict(preset["effort_by_task_kind"])
+    profiles = cli_cfg.get("task_profiles")
+    if isinstance(profiles, dict):
+        labels = copied.get("task_profile_labels") if isinstance(copied.get("task_profile_labels"), dict) else {}
+        for prof_key, prof_ov in preset["task_profiles"].items():
+            model_val = prof_ov["model"]
+            if model_val is not None and allowed and model_val not in allowed:
+                continue
+            if isinstance(profiles.get(prof_key), dict):
+                profiles[prof_key]["model"] = model_val
+                profiles[prof_key]["effort"] = prof_ov["effort"]
+            else:
+                profiles[prof_key] = {
+                    "label": labels.get(prof_key, prof_key),
+                    "model": model_val,
+                    "effort": prof_ov["effort"],
+                }
+    return copied
 
 
 def list_cooldowns(*, path: Path | None = None, now: datetime | None = None, prune: bool = True) -> dict[str, Any]:
     current = _now(now)
     target = _path(path)
+    unisolated_test = _is_test_runner_unisolated(path)
     guard = _locked(target) if prune else _read_lock(target)
     with guard:
-        records, low_records = _load_state(target)
+        records, low_records, mode_records = _load_full_state(target)
         active: dict[str, Any] = {}
         discarded: list[str] = []
         for member, record in records.items():
@@ -305,10 +636,13 @@ def list_cooldowns(*, path: Path | None = None, now: datetime | None = None, pru
             else:
                 active[member] = record
         active_low, discarded_low = _filter_low_quota(low_records, current)
-        if prune and (discarded or discarded_low):
-            _write_state(target, active, active_low)
+        active_modes, discarded_modes = _filter_member_modes(mode_records, current)
+        if prune and (discarded or discarded_low or (discarded_modes and not unisolated_test)):
+            modes_to_persist = mode_records if unisolated_test else active_modes
+            _write_full_state(target, active, active_low, modes_to_persist)
     return {"ok": True, "path": str(target), "active": active,
             "low_quota": active_low,
+            "member_modes": {} if unisolated_test else active_modes,
             "expired_pruned": discarded if prune else [],
             "low_quota_expired_pruned": discarded_low if prune else []}
 
@@ -759,12 +1093,21 @@ _CLOCK_RESET_RE = re.compile(
 
 
 def _is_test_runner_unisolated(path: Path | None) -> bool:
-    if path is not None or os.environ.get("COWORK_QUOTA_FILE"):
+    if (
+        path is not None
+        or os.environ.get("COWORK_QUOTA_FILE")
+        or COOLDOWN_FILE != _DEFAULT_COOLDOWN_FILE
+    ):
         return False
-    if "pytest" in sys.modules:
+    if _TEST_SUITE_ACTIVE or "pytest" in sys.modules:
         return True
     main_mod = sys.modules.get("__main__")
-    return getattr(main_mod, "__package__", None) == "unittest"
+    if getattr(main_mod, "__package__", None) == "unittest":
+        return True
+    main_file = getattr(main_mod, "__file__", None)
+    if isinstance(main_file, str) and Path(main_file).name.startswith("test_"):
+        return True
+    return False
 
 
 def detect_quota_exhaustion(text: str | None) -> str | None:

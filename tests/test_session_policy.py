@@ -408,9 +408,13 @@ class SessionPolicyTests(unittest.TestCase):
         self.assertIsNone(self._binding().get("last_rebuilt_reason"))
 
     def test_context_estimate_helpers(self):
-        self.assertEqual(sessions.estimate_context_tokens({"input": 500, "cacheRead": 100}), 500)
+        self.assertEqual(sessions.estimate_context_tokens({"input": 500, "cacheRead": 100}), 600)
         self.assertEqual(sessions.estimate_context_tokens({"input": 500, "cacheRead": 600}), 1100)
+        self.assertEqual(sessions.estimate_context_tokens({"input_tokens": 500, "cached_input_tokens": 100}), 500)
+        self.assertEqual(sessions.estimate_context_tokens({"input_tokens": 500, "cached_input_tokens": 100, "_input_excludes_cache": True}), 600)
         self.assertEqual(sessions.estimate_context_tokens({"input_tokens": 50, "cache_read_input_tokens": 60}), 110)
+        self.assertEqual(sessions.estimate_context_tokens({"input_tokens": 34269, "cache_read_tokens": 29268}), 63537)
+        self.assertEqual(sessions.estimate_context_tokens({"inputTokens": 100, "cacheReadTokens": 40}), 140)
         self.assertEqual(sessions.estimate_context_tokens({"totalTokens": 999}), 999)
         self.assertEqual(sessions.estimate_context_tokens(None), 0)
         self.assertEqual(sessions.normalize_task_id("  task-x "), "task-x")

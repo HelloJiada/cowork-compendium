@@ -234,7 +234,7 @@ class TaskSessionInteractiveResumeTests(unittest.TestCase):
         self.opened_commands: list[str] = []
 
     def test_resume_commands_per_protocol(self):
-        with patch.object(dispatch, "resolve_bin", return_value="/fake/pi"):
+        with patch.object(dispatch, "resolve_bin", side_effect=lambda name, **_: f"/fake/{name}"):
             pi_cmd = dispatch._interactive_command(
                 "pi", executable=None, meta={"model": "gemini-pro", "effective_effort": "low"},
                 cwd="/tmp", session_id="sid-1", resume=True,

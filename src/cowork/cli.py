@@ -142,11 +142,19 @@ def status(main_cli: str | None = None, main_session_id: str | None = None) -> d
     quota_snap = quota.list_cooldowns(prune=False)
     active_cooldowns = quota_snap.get("active") if isinstance(quota_snap.get("active"), dict) else {}
     dynamic_low = quota_snap.get("low_quota") if isinstance(quota_snap.get("low_quota"), dict) else {}
+    member_modes = quota_snap.get("member_modes") if isinstance(quota_snap.get("member_modes"), dict) else {}
     low_map = quota.effective_low_quota(team, dynamic_low=dynamic_low)
     low_quota_members = {ident: _format_low_quota_note(info) for ident, info in low_map.items()}
     members_availability = quota.member_availability(
         team, cooldowns=active_cooldowns, dynamic_low=dynamic_low,
     )
+    for ident, mode_info in member_modes.items():
+        if ident in members_availability and isinstance(mode_info, dict):
+            members_availability[ident]["active_mode"] = {
+                "mode": mode_info.get("mode"),
+                "reset_at": mode_info.get("reset_at"),
+                "fallback_mode": mode_info.get("fallback_mode", "cost_effective"),
+            }
     routing_live = quota.live_routing(team, availability=members_availability)
     review_live = quota.live_review_candidates(team, availability=members_availability)
     entry = resolve_main_cli(main_cli, main_session_id)
@@ -180,6 +188,7 @@ def status(main_cli: str | None = None, main_session_id: str | None = None) -> d
         "databases": databases,
         "locks": {},
         "quota_cooldowns": active_cooldowns,
+        "member_modes": member_modes,
     }
 
 
@@ -242,6 +251,8 @@ def check() -> dict[str, Any]:
         if str(folder) not in sys.path:
             sys.path.insert(0, str(folder))
     sys.dont_write_bytecode = True
+    prev_suite_flag = quota._TEST_SUITE_ACTIVE
+    quota._TEST_SUITE_ACTIVE = True
     try:
         os.chdir(ROOT)
         loader = unittest.TestLoader()
@@ -256,6 +267,7 @@ def check() -> dict[str, Any]:
     except Exception as exc:
         test_error = f"unittest discovery/runner failed: {type(exc).__name__}: {exc}"
     finally:
+        quota._TEST_SUITE_ACTIVE = prev_suite_flag
         os.chdir(original_cwd)
         sys.dont_write_bytecode = original_dont_write_bytecode
         sys.path[:] = original_path
@@ -1223,6 +1235,14 @@ def _build_quota_parser() -> Parser:
     low_parser.add_argument("--reset-at", default=None)
     clear_low_parser = sub.add_parser("clear-low")
     clear_low_parser.add_argument("--member", required=True)
+    mode_parser = sub.add_parser("mode")
+    mode_parser.add_argument("--member", required=True)
+    mode_parser.add_argument("--mode", required=True)
+    mode_parser.add_argument("--reset-at", default=None)
+    mode_parser.add_argument("--duration", default=None)
+    mode_parser.add_argument("--reason", default="")
+    clear_mode_parser = sub.add_parser("clear-mode")
+    clear_mode_parser.add_argument("--member", required=True)
     return parser
 
 
@@ -1241,8 +1261,12 @@ def quota_main(argv: list[str] | None = None) -> int:
             result = quota.clear_cooldown(**args)
         elif command == "low":
             result = quota.set_low_quota(**args)
-        else:
+        elif command == "clear-low":
             result = quota.clear_low_quota(**args)
+        elif command == "mode":
+            result = quota.set_member_mode(**args)
+        else:
+            result = quota.clear_member_mode(**args)
     except (ValueError, OSError, UnicodeError, TypeError, RuntimeError) as exc:
         result = {"ok": False, "reason": str(exc)}
     print(json.dumps(result, ensure_ascii=False))

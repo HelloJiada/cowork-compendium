@@ -173,11 +173,19 @@ def estimate_context_tokens(usage: Any) -> int:
     if explicit is not None:
         return explicit
     base_input = _nonneg_int(usage, "input_tokens", "inputTokens", "prompt_tokens", "input")
-    cache_read_sep = _nonneg_int(usage, "cache_read_input_tokens")
+    cache_read_sep = _nonneg_int(
+        usage,
+        "cache_read_input_tokens",
+        "cache_read_tokens",
+        "cacheReadTokens",
+        "cacheRead",
+    )
     cache_create_sep = _nonneg_int(usage, "cache_creation_input_tokens")
+    cached = _nonneg_int(usage, "cached_input_tokens")
     if cache_read_sep is not None or cache_create_sep is not None:
         return (base_input or 0) + (cache_read_sep or 0) + (cache_create_sep or 0)
-    cached = _nonneg_int(usage, "cached_input_tokens", "cacheRead", "cache_read_tokens")
+    if usage.get("_input_excludes_cache") is True:
+        return (base_input or 0) + (cached or 0) + (cache_create_sep or 0)
     if base_input is not None:
         if cached is not None and cached > base_input:
             return base_input + cached
@@ -384,13 +392,35 @@ def usage_summary() -> list[dict[str, Any]]:
                     value += item
             return value
 
-        input_tokens = total("input_tokens", "inputTokens")
-        cached_tokens = total(
-            "cached_input_tokens",
+        raw_input = total("input_tokens", "inputTokens")
+        if not raw_input:
+            raw_input = total("prompt_tokens") or total("input")
+        sep_cache_keys = (
             "cache_read_input_tokens",
-            "input_tokens_details.cached_tokens",
+            "cache_read_tokens",
+            "cacheReadTokens",
+            "cacheRead",
         )
+        sep_cached = total(*sep_cache_keys)
+        gross_cached = total("cached_input_tokens")
+        if not gross_cached and not sep_cached:
+            gross_cached = total(
+                "input_tokens_details.cached_tokens",
+                "input_tokens_details.cache_read_tokens",
+            )
+        cached_tokens = sep_cached + gross_cached
+        last_usage = record.get("last_usage") if isinstance(record.get("last_usage"), dict) else {}
+        net_semantics = (
+            any(key in totals for key in sep_cache_keys)
+            or bool(totals.get("_input_excludes_cache"))
+            or record.get("input_excludes_cache") is True
+            or last_usage.get("_input_excludes_cache") is True
+            or cached_tokens > raw_input
+        )
+        total_input = (raw_input + cached_tokens) if net_semantics else raw_input
         output_tokens = total("output_tokens", "outputTokens")
+        if not output_tokens:
+            output_tokens = total("completion_tokens") or total("output")
         turns = int(record.get("turns", 0) or 0)
         rows.append({
             "main_cli": record.get("main_cli"),
@@ -399,11 +429,11 @@ def usage_summary() -> list[dict[str, Any]]:
             "mode": record.get("mode"),
             "project_root": record.get("project_root"),
             "turns": turns,
-            "input_tokens": input_tokens,
+            "input_tokens": total_input,
             "cached_input_tokens": cached_tokens,
             "output_tokens": output_tokens,
-            "cache_hit_ratio": round(cached_tokens / input_tokens, 4) if input_tokens else 0.0,
-            "input_tokens_per_turn": round(input_tokens / turns, 2) if turns else 0.0,
+            "cache_hit_ratio": round(cached_tokens / total_input, 4) if total_input else 0.0,
+            "input_tokens_per_turn": round(total_input / turns, 2) if turns else 0.0,
             "last_used_at": record.get("last_used_at"),
         })
     return rows
@@ -470,6 +500,10 @@ def update_success(
             "last_used_ts": now,
             "turns": int(existing.get("turns", 0)) + 1,
             "last_usage": usage if isinstance(usage, dict) else (None if session_changed else existing.get("last_usage")),
+            "input_excludes_cache": bool(
+                (not session_changed and existing.get("input_excludes_cache"))
+                or (isinstance(usage, dict) and usage.get("_input_excludes_cache") is True)
+            ),
             "context_tokens": context_tokens if context_tokens is not None else (None if session_changed else existing.get("context_tokens")),
             "usage_totals": _usage_totals(existing.get("usage_totals"), usage),
             "last_task_id": last_task_id,
@@ -1570,7 +1604,10 @@ def parse_grok_output(stdout_text: str, session_id_hint: str | None = None) -> d
     session_id = session_id_hint
     last_result: dict[str, Any] | None = None
     last_assistant: dict[str, Any] | None = None
-    usage = None
+    last_result_usage: dict[str, Any] | None = None
+    fallback_usages: list[dict[str, Any]] = []
+    fallback_by_msg_id: dict[str, int] = {}
+    seen_event_sigs: set[str] = set()
     error = None
     for event in events:
         for key in ("session_id", "sessionId"):
@@ -1585,7 +1622,26 @@ def parse_grok_output(stdout_text: str, session_id_hint: str | None = None) -> d
             last_assistant = event
         event_usage = _grok_usage(event.get("usage"))
         if event_usage is not None:
-            usage = event_usage
+            if kind == "result":
+                last_result_usage = event_usage
+            else:
+                event_sig = json.dumps(event, sort_keys=True, ensure_ascii=False, default=str)
+                if event_sig not in seen_event_sigs:
+                    seen_event_sigs.add(event_sig)
+                    msg_obj = event.get("message") if isinstance(event.get("message"), dict) else {}
+                    raw_msg_id = (
+                        event.get("message_id")
+                        or msg_obj.get("id")
+                        or event.get("id")
+                        or event.get("uuid")
+                    )
+                    msg_id = raw_msg_id.strip() if isinstance(raw_msg_id, str) and raw_msg_id.strip() else None
+                    if msg_id is not None and msg_id in fallback_by_msg_id:
+                        fallback_usages[fallback_by_msg_id[msg_id]] = event_usage
+                    else:
+                        if msg_id is not None:
+                            fallback_by_msg_id[msg_id] = len(fallback_usages)
+                        fallback_usages.append(event_usage)
         if error is None and (kind == "error" or event.get("is_error") is True):
             detail = (
                 event.get("error")
@@ -1599,6 +1655,21 @@ def parse_grok_output(stdout_text: str, session_id_hint: str | None = None) -> d
             if not detail_text:
                 detail_text = f"is_error ({subtype})" if subtype else "grok CLI 返回错误"
             error = detail_text
+
+    if last_result_usage is not None:
+        usage: dict[str, Any] | None = last_result_usage
+    elif not fallback_usages:
+        usage = None
+    elif len(fallback_usages) == 1:
+        usage = dict(fallback_usages[0])
+    else:
+        merged_usage: dict[str, Any] = {}
+        for item in fallback_usages:
+            for field in ("input_tokens", "output_tokens", "cache_read_input_tokens"):
+                if field in item:
+                    merged_usage[field] = merged_usage.get(field, 0) + item[field]
+        merged_usage["_input_excludes_cache"] = True
+        usage = merged_usage
 
     text = ""
     if last_result is not None:

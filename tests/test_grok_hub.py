@@ -474,6 +474,74 @@ class GrokAdapterTests(unittest.TestCase):
         self.assertEqual(parsed["session_id"], "grok-err-2")
         self.assertIn("daemon unavailable", parsed["error"])
 
+    def test_parse_grok_output_result_priority_and_interrupted_assistant_accumulation(self):
+        # 1. When result has valid usage, take the LAST result's usage (do not sum assistant + result)
+        with_results = "\n".join([
+            json.dumps({
+                "type": "assistant",
+                "session_id": "grok-u-1",
+                "message": {"id": "m1", "role": "assistant", "content": "step 1"},
+                "usage": {"input_tokens": 100, "cache_read_input_tokens": 200, "output_tokens": 20},
+            }),
+            json.dumps({
+                "type": "result",
+                "session_id": "grok-u-1",
+                "result": "sub-turn",
+                "usage": {"input_tokens": 110, "cache_read_input_tokens": 200, "output_tokens": 25},
+            }),
+            json.dumps({
+                "type": "result",
+                "session_id": "grok-u-1",
+                "result": "final summary",
+                "usage": {"input_tokens": 180, "cache_read_input_tokens": 500, "output_tokens": 60},
+            }),
+        ])
+        parsed_res = sessions.parse_grok_output(with_results)
+        self.assertEqual(parsed_res["text"], "final summary")
+        self.assertEqual(parsed_res["usage"], {
+            "input_tokens": 180,
+            "cache_read_input_tokens": 500,
+            "output_tokens": 60,
+            "_input_excludes_cache": True,
+        })
+
+        # 2. Interrupted stream without result usage: accumulate non-duplicate assistant events
+        assistant_line_1 = json.dumps({
+            "type": "assistant",
+            "session_id": "grok-u-2",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "part 1"}]},
+            "usage": {"inputTokens": 100, "cacheReadTokens": 300, "outputTokens": 15},
+        })
+        assistant_line_2_partial = json.dumps({
+            "type": "assistant",
+            "session_id": "grok-u-2",
+            "message": {"id": "msg-2", "role": "assistant", "content": [{"type": "text", "text": "part"}]},
+            "usage": {"inputTokens": 120, "cacheReadTokens": 400, "outputTokens": 5},
+        })
+        assistant_line_2_final = json.dumps({
+            "type": "assistant",
+            "session_id": "grok-u-2",
+            "message": {"id": "msg-2", "role": "assistant", "content": [{"type": "text", "text": "part 2"}]},
+            "usage": {"inputTokens": 120, "cacheReadTokens": 400, "outputTokens": 25},
+        })
+        interrupted = "\n".join([
+            assistant_line_1,
+            assistant_line_1,  # exact duplicate line must not double-count
+            assistant_line_2_partial,
+            assistant_line_2_final,  # same message.id updates in-place instead of double-counting
+            json.dumps({"type": "error", "session_id": "grok-u-2", "error": "stream interrupted"}),
+        ])
+        parsed_int = sessions.parse_grok_output(interrupted)
+        self.assertEqual(parsed_int["session_id"], "grok-u-2")
+        self.assertEqual(parsed_int["text"], "part 2")
+        self.assertEqual(parsed_int["error"], "stream interrupted")
+        self.assertEqual(parsed_int["usage"], {
+            "input_tokens": 220,
+            "cache_read_input_tokens": 700,
+            "output_tokens": 40,
+            "_input_excludes_cache": True,
+        })
+
     def test_monitor_grok_summaries_and_session_ids(self):
         cases = [
             (

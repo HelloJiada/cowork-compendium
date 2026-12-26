@@ -128,6 +128,8 @@ class AgyWorkerSplitTests(unittest.TestCase):
             resume=True,
         )
         self.assertIn("--mode plan --sandbox", ro_cmd)
+        self.assertIn("--model gemini-2.5-pro-medium", ro_cmd)
+        self.assertNotIn("--effort", ro_cmd)
         self.assertIn("--resume sess-1", ro_cmd)
 
         rw_cmd = adapter.build_interactive_command(
@@ -138,7 +140,18 @@ class AgyWorkerSplitTests(unittest.TestCase):
             resume=True,
         )
         self.assertIn("--mode auto --sandbox", rw_cmd)
+        self.assertIn("--model gemini-2.5-flash-medium", rw_cmd)
+        self.assertNotIn("--effort", rw_cmd)
         self.assertIn("--resume sess-2", rw_cmd)
+
+        non_suffixed_cmd = adapter.build_interactive_command(
+            executable="agy",
+            meta={"member": "agy_ro", "mode": "read-only", "model": "gemini-custom", "effective_effort": "high"},
+            cwd="/tmp",
+            session_id="sess-2b",
+            resume=True,
+        )
+        self.assertIn("--model gemini-custom --effort high", non_suffixed_cmd)
 
         # Fail-closed: bare agy_worker / agy_cli / empty meta MUST default to read-only plan+sandbox (never PM auto)
         for bare_meta in (
@@ -313,6 +326,69 @@ class AgyWorkerSplitTests(unittest.TestCase):
         self.assertEqual(openai_nested["input_tokens"], 100)
         self.assertEqual(openai_nested["uncached_input_tokens"], 60)
         self.assertEqual(openai_nested["cached_input_tokens"], 40)
+
+    def test_subprocess_env_path_order_and_resolve_bin_skips_agy_ide_shims(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            local_bin = fake_home / ".local" / "bin"
+            shim_dir_1 = Path(tmp) / "shim1"
+            shim_dir_2 = Path(tmp) / "shim2"
+            real_dir = Path(tmp) / "real"
+            for folder in (local_bin, shim_dir_1, shim_dir_2, real_dir):
+                folder.mkdir(parents=True, exist_ok=True)
+
+            with patch.dict(os.environ, {
+                "HOME": str(fake_home),
+                "PATH": f"/opt/homebrew/bin:/usr/bin:{shim_dir_1}:{shim_dir_2}:{real_dir}:/usr/local/bin",
+            }):
+                env = dispatch.subprocess_env()
+                parts = env["PATH"].split(":")
+                self.assertEqual(parts[:3], [
+                    str(local_bin),
+                    "/usr/local/bin",
+                    "/opt/homebrew/bin",
+                ])
+                # Deduplicated while preserving remaining order
+                self.assertEqual(len(parts), len(set(parts)))
+                self.assertLess(parts.index("/usr/bin"), parts.index(str(shim_dir_1)))
+
+            shim_open = shim_dir_1 / "agy"
+            shim_open.write_text('#!/usr/bin/env bash\nopen -a Antigravity "$@"\n', encoding="utf-8")
+            shim_open.chmod(0o755)
+
+            shim_electron = shim_dir_2 / "agy"
+            shim_electron.write_text(
+                '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "/Applications/Antigravity.app/Contents/MacOS/Electron" "$@"\n',
+                encoding="utf-8",
+            )
+            shim_electron.chmod(0o755)
+
+            brew_wrapper = real_dir / "agy"
+            brew_wrapper.write_text(
+                '#!/bin/bash\nexec "/opt/homebrew/Caskroom/agy/1.5.0/agy-cli" "$@"\n',
+                encoding="utf-8",
+            )
+            brew_wrapper.chmod(0o755)
+
+            self.assertTrue(dispatch._is_agy_ide_shim(str(shim_open)))
+            self.assertTrue(dispatch._is_agy_ide_shim(str(shim_electron)))
+            self.assertFalse(dispatch._is_agy_ide_shim(str(brew_wrapper)))
+            self.assertFalse(dispatch._is_agy_ide_shim(str(Path(tmp) / "missing-agy")))
+
+            # Patch subprocess_env PATH to contain only controlled temp dirs so host binaries don't interfere
+            controlled_path = f"{shim_dir_1}:{shim_dir_2}:{real_dir}"
+            with patch.object(dispatch, "subprocess_env", return_value={"PATH": controlled_path}):
+                self.assertEqual(dispatch.resolve_bin("agy"), str(brew_wrapper))
+                # Other binary names remain untouched even if script contains IDE markers
+                other_shim = shim_dir_1 / "other-tool"
+                other_shim.write_text('#!/bin/sh\nopen -a Antigravity "$@"\n', encoding="utf-8")
+                other_shim.chmod(0o755)
+                self.assertEqual(dispatch.resolve_bin("other-tool"), str(other_shim))
+
+            # If only IDE shims exist, resolve_bin("agy") returns None
+            shims_only_path = f"{shim_dir_1}:{shim_dir_2}"
+            with patch.object(dispatch, "subprocess_env", return_value={"PATH": shims_only_path}):
+                self.assertIsNone(dispatch.resolve_bin("agy"))
 
 
 if __name__ == "__main__":

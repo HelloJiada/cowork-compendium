@@ -138,14 +138,15 @@ class SessionIdentityTests(unittest.TestCase):
             alive = True
             while time.time() < deadline:
                 try:
-                    os.kill(child_pid, 0)
-                    alive = True
-                except ProcessLookupError:
-                    alive = False
+                    probe = subprocess.run(
+                        ["ps", "-p", str(child_pid), "-o", "stat="],
+                        capture_output=True,
+                        text=True,
+                    )
+                    state = probe.stdout.strip()
+                    alive = bool(state) and not state.startswith("Z")
                 except PermissionError:
-                    alive = True
-                except OSError:
-                    alive = False
+                    alive = dispatch.monitor._pid_alive(child_pid)
                 if not alive:
                     break
                 time.sleep(0.1)
@@ -574,6 +575,50 @@ class BoundDispatchTests(unittest.TestCase):
         payload = json.loads(output.getvalue())
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["usage"][0]["input_tokens"], 150)
+
+        # Net cache semantics for AGY (cache_read_tokens), DeepSeek (cacheReadTokens), and Pi (_input_excludes_cache)
+        agy_key, agy_scope = sessions.binding_scope(
+            ("deepseek", "main-usage-agy"), "agy_ro", specs["agy_ro"], str(self.project)
+        )
+        sessions.update_success(
+            agy_key, agy_scope, "55555555-5555-4555-8555-555555555555",
+            usage={"input_tokens": 60, "cache_read_tokens": 40, "output_tokens": 10},
+        )
+        sessions.update_success(
+            agy_key, agy_scope, "55555555-5555-4555-8555-555555555555",
+            usage={"input_tokens": 20, "cache_read_tokens": 120, "output_tokens": 5},
+        )
+        pi_key, pi_scope = sessions.binding_scope(
+            ("deepseek", "main-usage-pi"), "gemini_pi", specs["gemini_pi"], str(self.project)
+        )
+        sessions.update_success(
+            pi_key, pi_scope, "44444444-4444-4444-8444-444444444444",
+            usage={"input_tokens": 80, "cached_input_tokens": 20, "output_tokens": 8, "_input_excludes_cache": True},
+        )
+        deepseek_key, deepseek_scope = sessions.binding_scope(
+            ("codex", "main-usage-deepseek"), "grok_ro", specs["grok_ro"], str(self.project)
+        )
+        sessions.update_success(
+            deepseek_key, deepseek_scope, "66666666-6666-4666-8666-666666666666",
+            usage={"inputTokens": 30, "cacheReadTokens": 70, "outputTokens": 12},
+        )
+        by_main = {item["main_session_id"]: item for item in sessions.usage_summary()}
+        # AGY: uncached=80, cached=160 -> total_input=240, ratio=160/240=0.6667 (<= 1.0)
+        self.assertEqual(by_main["main-usage-agy"]["input_tokens"], 240)
+        self.assertEqual(by_main["main-usage-agy"]["cached_input_tokens"], 160)
+        self.assertEqual(by_main["main-usage-agy"]["cache_hit_ratio"], 0.6667)
+        self.assertEqual(by_main["main-usage-agy"]["input_tokens_per_turn"], 120.0)
+        # Pi: uncached=80, cached=20 (_input_excludes_cache) -> total_input=100, ratio=0.2
+        self.assertEqual(by_main["main-usage-pi"]["input_tokens"], 100)
+        self.assertEqual(by_main["main-usage-pi"]["cached_input_tokens"], 20)
+        self.assertEqual(by_main["main-usage-pi"]["cache_hit_ratio"], 0.2)
+        # DeepSeek camelCase: uncached=30, cached=70 -> total_input=100, ratio=0.7
+        self.assertEqual(by_main["main-usage-deepseek"]["input_tokens"], 100)
+        self.assertEqual(by_main["main-usage-deepseek"]["cached_input_tokens"], 70)
+        self.assertEqual(by_main["main-usage-deepseek"]["cache_hit_ratio"], 0.7)
+        # Codex gross semantics remain unchanged (150 total, 120 cached -> 0.8)
+        self.assertEqual(by_main["main-usage"]["input_tokens"], 150)
+        self.assertEqual(by_main["main-usage"]["cache_hit_ratio"], 0.8)
 
     def test_async_job_resolves_active_main_before_spawn(self):
         sessions.set_active_main(("deepseek", "sid-async"))

@@ -829,3 +829,124 @@ class DashboardTests(unittest.TestCase):
                 err = request(bad_path, expected=400)
                 self.assertFalse(err["ok"])
                 self.assertTrue(err["reason"])
+
+    def test_agy_transcript_incremental_byte_offset_partial_line_and_reset(self):
+        transcript = self.root / "agy_inc" / "conv-1" / ".system_generated" / "logs" / "transcript.jsonl"
+        transcript.parent.mkdir(parents=True)
+        now_dt = datetime.now().astimezone()
+        ts1 = (now_dt - timedelta(minutes=10)).isoformat(timespec="seconds")
+        ts2 = (now_dt - timedelta(minutes=5)).isoformat(timespec="seconds")
+        ts3 = now_dt.isoformat(timespec="seconds")
+
+        line1 = (json.dumps({
+            "type": "PLANNER_RESPONSE",
+            "created_at": ts1,
+            "input_tokens": 100,
+            "cache_read_tokens": 400,
+            "output_tokens": 20,
+        }) + "\n").encode("utf-8")
+        line2 = (json.dumps({
+            "type": "PLANNER_RESPONSE",
+            "created_at": ts2,
+            "input_tokens": 200,
+            "cache_read_tokens": 800,
+            "output_tokens": 40,
+        }) + "\n").encode("utf-8")
+
+        dashboard._AGY_TRANSCRIPT_CACHE.clear()
+        transcript.write_bytes(line1)
+
+        # 1. Initial full parse from offset 0
+        rows_1 = dashboard._parse_antigravity_transcript_usage(transcript)
+        self.assertEqual(len(rows_1), 1)
+        self.assertEqual(rows_1[0][2:], (100, 400, 20))
+        cached_1 = dashboard._AGY_TRANSCRIPT_CACHE[str(transcript)]
+        self.assertEqual(len(cached_1), 5)
+        self.assertEqual(cached_1[3], len(line1))
+        # Mutating caller's returned list MUST NOT corrupt cache
+        rows_1.clear()
+
+        # 2. Unchanged (st_ino, st_mtime_ns, st_size) hits cache without opening file
+        with patch.object(Path, "open", side_effect=AssertionError("should hit cache")):
+            rows_hit = dashboard._parse_antigravity_transcript_usage(transcript)
+        self.assertEqual(len(rows_hit), 1)
+
+        # 3. Append half of line2 (no trailing newline): byte_offset must NOT advance
+        half = len(line2) // 2
+        with transcript.open("ab") as fh:
+            fh.write(line2[:half])
+        rows_partial = dashboard._parse_antigravity_transcript_usage(transcript)
+        self.assertEqual(len(rows_partial), 1)
+        self.assertEqual(dashboard._AGY_TRANSCRIPT_CACHE[str(transcript)][3], len(line1))
+
+        # 4. Append remaining half of line2 ending in '\n': incremental seek(len(line1)) parses line2
+        seeks: list[int] = []
+        real_open = Path.open
+
+        def spy_open(path_obj, *args, **kwargs):
+            handle = real_open(path_obj, *args, **kwargs)
+            if path_obj == transcript:
+                orig_seek = handle.seek
+                def tracked_seek(offset, whence=0):
+                    seeks.append(offset)
+                    return orig_seek(offset, whence)
+                handle.seek = tracked_seek  # type: ignore[attr-defined]
+            return handle
+
+        with transcript.open("ab") as fh:
+            fh.write(line2[half:])
+        with patch.object(Path, "open", autospec=True, side_effect=spy_open):
+            rows_2 = dashboard._parse_antigravity_transcript_usage(transcript)
+        self.assertEqual(seeks, [len(line1)])
+        self.assertEqual(len(rows_2), 2)
+        self.assertEqual(rows_2[1][2:], (200, 800, 40))
+        self.assertEqual(dashboard._AGY_TRANSCRIPT_CACHE[str(transcript)][3], len(line1) + len(line2))
+
+        # 5. Truncation (st_size < byte_offset) resets and re-parses from offset 0
+        line3 = (json.dumps({
+            "type": "PLANNER_RESPONSE",
+            "created_at": ts3,
+            "input_tokens": 50,
+            "cache_read_tokens": 50,
+            "output_tokens": 10,
+        }) + "\n").encode("utf-8")
+        self.assertLess(len(line3), len(line1) + len(line2))
+        transcript.write_bytes(line3)
+        rows_trunc = dashboard._parse_antigravity_transcript_usage(transcript)
+        self.assertEqual(len(rows_trunc), 1)
+        self.assertEqual(rows_trunc[0][2:], (50, 50, 10))
+        self.assertEqual(dashboard._AGY_TRANSCRIPT_CACHE[str(transcript)][3], len(line3))
+
+        # 6. Atomic file replacement (new st_ino, even if larger) re-parses from offset 0
+        replacement = transcript.with_suffix(".tmp")
+        replacement.write_bytes(line1 + line3)
+        os.replace(replacement, transcript)
+        rows_replaced = dashboard._parse_antigravity_transcript_usage(transcript)
+        self.assertEqual(len(rows_replaced), 2)
+        self.assertEqual([r[2] for r in rows_replaced], [100, 50])
+
+    def test_overview_exposes_agy_active_mode_and_signature_tracks_mode_expiry(self):
+        data_default = dashboard.build_overview_payload(day=budget.today())
+        by_id_default = {m["id"]: m for m in data_default["members"]}
+        self.assertIsNone(by_id_default["agy_worker"]["active_mode"])
+        sig_default = dashboard._signature()
+
+        reset_at = (datetime.now().astimezone() + timedelta(hours=3)).isoformat(timespec="seconds")
+        quota.set_member_mode("agy_worker", "high_quality", reset_at=reset_at, reason="冲刺模式")
+        sig_hq = dashboard._signature()
+        self.assertNotEqual(sig_default, sig_hq)
+        self.assertEqual(len(sig_hq), 12)
+
+        data_hq = dashboard.build_overview_payload(day=budget.today())
+        by_id_hq = {m["id"]: m for m in data_hq["members"]}
+        self.assertEqual(by_id_hq["agy_worker"]["active_mode"], {
+            "mode": "high_quality",
+            "reset_at": reset_at,
+            "fallback_mode": "cost_effective",
+        })
+        self.assertIsNone(by_id_hq["codex"]["active_mode"])
+
+        quota.clear_member_mode("agy_worker")
+        data_cleared = dashboard.build_overview_payload(day=budget.today())
+        by_id_cleared = {m["id"]: m for m in data_cleared["members"]}
+        self.assertIsNone(by_id_cleared["agy_worker"]["active_mode"])

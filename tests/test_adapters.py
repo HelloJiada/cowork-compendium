@@ -415,8 +415,8 @@ class InteractiveCommandTests(AdapterTestBase):
             "pi": ("--approve", "--provider gemini-app", "--model gemini-pro", "--thinking low"),
             "deepseek": ("--patch", "low.yml"),
             "claude": ("--model gpt-5", "--effort medium", "--session-id sid-3"),
-            "codex": ("-m gpt-5", 'model_reasoning_effort="high"'),
-            "agy": ("--mode auto", "--model gemini-2.5-flash-low", "--effort low"),
+            "codex": ("-s read-only", "-m gpt-5", 'model_reasoning_effort="high"'),
+            "agy": ("--mode auto", "--model gemini-2.5-flash-low"),
         }
         metas = {
             "pi": {"model": "gemini-pro", "effective_effort": "low"},
@@ -495,6 +495,93 @@ class InteractiveCommandTests(AdapterTestBase):
                 dispatch._interactive_command(
                     "pi", executable=None, meta={}, cwd="/tmp", session_id="sid",
                 )
+
+    def test_codex_interactive_sandbox_lock_fail_closed_and_session_id_validation(self):
+        adapter = CodexAdapter()
+        sid = "11111111-1111-4111-8111-111111111111"
+        # Fail-closed defaults to read-only for codex_ro, bare codex, empty/None meta, or mode=read-only
+        for meta in (
+            None,
+            {},
+            {"member": "codex_ro"},
+            {"worker": "codex_ro", "mode": "read-only"},
+            {"member": "codex"},
+            {"mode": "read-only"},
+        ):
+            with self.subTest(meta=meta):
+                cmd = adapter.build_interactive_command(
+                    executable="/fake/codex", meta=meta, cwd="/tmp/proj",
+                    session_id=sid, resume=True,
+                )
+                self.assertIn("-s read-only", cmd)
+                self.assertNotIn("workspace-write", cmd)
+                self.assertLess(cmd.index("-s read-only"), cmd.index(f"resume {sid}"))
+
+        # codex_rw or bare mode=workspace-write unlocks workspace-write before resume
+        for rw_meta in (
+            {"member": "codex_rw", "model": "gpt-5", "effective_effort": "medium"},
+            {"worker": "codex_rw", "mode": "workspace-write"},
+            {"mode": "workspace-write"},
+        ):
+            with self.subTest(rw_meta=rw_meta):
+                cmd = adapter.build_interactive_command(
+                    executable="/fake/codex", meta=rw_meta, cwd="/tmp/proj",
+                    session_id=sid, resume=True,
+                )
+                self.assertIn("-s workspace-write", cmd)
+                self.assertLess(cmd.index("-s workspace-write"), cmd.index(f"resume {sid}"))
+
+        # Member/mode conflicts MUST fail closed
+        for bad_meta in (
+            {"member": "codex_ro", "mode": "workspace-write"},
+            {"worker": "codex_ro", "mode": "workspace-write"},
+            {"member": "codex_rw", "mode": "read-only"},
+            {"worker": "codex_rw", "mode": "read-only"},
+        ):
+            with self.subTest(bad_meta=bad_meta), self.assertRaisesRegex(
+                ValueError, "Codex 交互接管成员与读写模式冲突"
+            ):
+                adapter.build_interactive_command(
+                    executable="/fake/codex", meta=bad_meta, cwd="/tmp/proj",
+                    session_id=sid, resume=True,
+                )
+
+        # Direct build_interactive_command(..., resume=True) validates session_id across Codex/AGY/DeepSeek
+        for proto in ("codex", "agy", "deepseek"):
+            proto_adapter = get_adapter(proto)
+            for bad_sid in ("", "   ", "../escape", "-flag", "sid with space", "bad\nid"):
+                with self.subTest(proto=proto, bad_sid=bad_sid), self.assertRaisesRegex(
+                    ValueError, "无效会话 ID"
+                ):
+                    proto_adapter.build_interactive_command(
+                        executable=f"/fake/{proto}",
+                        meta={"member": f"{proto}_ro"} if proto != "deepseek" else {},
+                        cwd="/tmp/proj",
+                        session_id=bad_sid,
+                        resume=True,
+                    )
+
+    def test_codex_session_parts_three_round_idempotent_resume(self):
+        adapter = CodexAdapter()
+        spec = self.specs["codex_ro"]
+        sid = "11111111-1111-4111-8111-111111111111"
+        session = {
+            "protocol": "codex",
+            "output_file": "/tmp/codex-out.txt",
+            "resume_session_id": sid,
+        }
+        base_args = list(spec["base_args"])
+        expected_base = ["exec", "resume", "--skip-git-repo-check"]
+        expected_extra = ["-c", 'sandbox_mode="read-only"']
+        expected_session_flags = ["--json", "-o", "/tmp/codex-out.txt", sid]
+        for round_idx in range(1, 4):
+            base_args, extra_flags, session_flags = adapter.session_parts(
+                session=session, spec=spec, base_args=base_args, sessions=dispatch.sessions,
+            )
+            self.assertEqual(base_args, expected_base, f"round={round_idx}")
+            self.assertEqual(base_args.count("resume"), 1, f"round={round_idx}")
+            self.assertEqual(extra_flags, expected_extra, f"round={round_idx}")
+            self.assertEqual(session_flags, expected_session_flags, f"round={round_idx}")
 
 
 class UsageAndParsingTests(AdapterTestBase):

@@ -363,6 +363,155 @@ class QuotaCooldownTests(unittest.TestCase):
             self.assertIsNone(deepseek["avoid_window"])
             self.assertIsNotNone(deepseek["avoid_windows_schedule"])
 
+    def test_agy_timed_dynamic_mode_switching_expiry_and_isolation(self):
+        from datetime import timedelta
+        from cowork import config
+
+        # 1. parse_duration supports d/h/m/s combinations and rejects invalid/non-positive values
+        self.assertEqual(quota.parse_duration("2d21h"), timedelta(days=2, hours=21))
+        self.assertEqual(quota.parse_duration("3h30m"), timedelta(hours=3, minutes=30))
+        self.assertEqual(quota.parse_duration("45m"), timedelta(minutes=45))
+        self.assertEqual(quota.parse_duration("90s"), timedelta(seconds=90))
+        for bad_dur in ("", "   ", "0m", "0d0h", "-5m", "2w", "10", "30m1h", None):
+            with self.subTest(bad_dur=bad_dur), self.assertRaises(ValueError):
+                quota.parse_duration(bad_dur)  # type: ignore[arg-type]
+
+        # 2. Only agy_worker (and its aliases/variants) and valid modes are accepted
+        with self.assertRaisesRegex(ValueError, "仅支持 agy_worker"):
+            quota.set_member_mode("codex", "high_quality", duration="1h", path=self.path, now=self.now)
+        with self.assertRaisesRegex(ValueError, "不支持的成员模式"):
+            quota.set_member_mode("agy_worker", "ultra", duration="1h", path=self.path, now=self.now)
+        with self.assertRaisesRegex(ValueError, "不能同时指定"):
+            quota.set_member_mode(
+                "agy_worker", "high_quality",
+                reset_at="2026-12-12T10:00:00+08:00", duration="1h",
+                path=self.path, now=self.now,
+            )
+        with self.assertRaisesRegex(ValueError, "必须指定"):
+            quota.set_member_mode("agy_worker", "high_quality", path=self.path, now=self.now)
+
+        # 3. Set high_quality with duration, then mutate cooldowns & low_quota -> member_modes MUST survive!
+        res = quota.set_member_mode(
+            "agy_rw", "high_quality", duration="2d21h", reason="周重置前冲高上限",
+            path=self.path, now=self.now,
+        )
+        expected_reset = (self.now + timedelta(days=2, hours=21)).isoformat()
+        self.assertEqual(res["member"], "agy_worker")
+        self.assertEqual(res["mode"], "high_quality")
+        self.assertEqual(res["fallback_mode"], "cost_effective")
+        self.assertEqual(res["reset_at"], expected_reset)
+
+        quota.set_cooldown("grok", "2026-12-10T11:00:00+08:00", reason="cd", path=self.path, now=self.now)
+        quota.set_low_quota("aws_quick", "low", reset_at="2026-12-10T12:00:00+08:00", path=self.path, now=self.now)
+        quota.clear_cooldown("grok", path=self.path, now=self.now)
+        quota.clear_low_quota("aws_quick", path=self.path, now=self.now)
+
+        active = quota.active_member_mode("agy_worker", path=self.path, now=self.now)
+        self.assertIsNotNone(active)
+        self.assertEqual(active["mode"], "high_quality")
+        self.assertEqual(active["reset_at"], expected_reset)
+
+        # 4. Verify all 24 task_profiles & 8 task_kinds in apply_member_modes without mutating baseline team
+        base_team = config.load_team()
+        base_script_model = base_team["members"]["agy_worker"]["cli"]["task_profiles"]["script"]["model"]
+        self.assertEqual(base_script_model, "gemini-2.5-flash-lite-low")
+
+        with patch.dict("os.environ", {"COWORK_QUOTA_FILE": str(self.path)}), \
+             patch.object(quota, "_now", side_effect=lambda value: value or self.now):
+            hq_team = quota.apply_member_modes(base_team, path=self.path, now=self.now)
+            # Baseline team object is NOT mutated
+            self.assertEqual(
+                base_team["members"]["agy_worker"]["cli"]["task_profiles"]["script"]["model"],
+                "gemini-2.5-flash-lite-low",
+            )
+            hq_cli = hq_team["members"]["agy_worker"]["cli"]
+            allowed = set(hq_cli["allowed_models"])
+            self.assertEqual(hq_cli["default_model"], "gemini-2.5-pro-high")
+            self.assertEqual(hq_cli["default_effort"], "high")
+            self.assertEqual(len(hq_cli["task_profiles"]), 24)
+            self.assertIsNone(hq_cli["task_profiles"]["local"]["model"])
+
+            light_6 = ("copy", "extract", "classify", "organize", "script", "screenshot")
+            daily_9 = (
+                "document", "simple_fix", "research", "development", "reconstruction",
+                "design", "requirements", "code_review", "doc_review",
+            )
+            heavy_8 = (
+                "visual_acceptance", "technical_plan", "cross_module", "debug",
+                "architecture", "core_review", "decision", "breakthrough",
+            )
+            self.assertEqual(1 + len(light_6) + len(daily_9) + len(heavy_8), 24)
+            for p in light_6:
+                cmd, meta = dispatch.build_cli_command("agy_rw", "PROMPT", "/fake/agy", task_profile=p)
+                self.assertEqual(meta["model"], "gemini-2.5-flash-medium", p)
+                self.assertEqual(meta["effective_effort"], "medium", p)
+                self.assertEqual(meta["member_mode"], "high_quality", p)
+                self.assertIn("gemini-2.5-flash-medium", allowed)
+                self.assertIn("gemini-2.5-flash-medium", cmd)
+            for p in daily_9:
+                cmd, meta = dispatch.build_cli_command("agy_ro", "PROMPT", "/fake/agy", task_profile=p)
+                self.assertEqual(meta["model"], "gemini-2.5-pro-high", p)
+                self.assertEqual(meta["effective_effort"], "high", p)
+                self.assertEqual(meta["member_mode"], "high_quality", p)
+                self.assertIn("gemini-2.5-pro-high", allowed)
+            for p in heavy_8:
+                cmd, meta = dispatch.build_cli_command("agy_rw", "PROMPT", "/fake/agy", task_profile=p)
+                self.assertEqual(meta["model"], "gemini-2.5-ultra-high", p)
+                self.assertEqual(meta["effective_effort"], "high", p)
+                self.assertEqual(meta["member_mode"], "high_quality", p)
+                self.assertIn("gemini-2.5-ultra-high", allowed)
+
+            # CLI status --json & quota mode / clear-mode integration
+            st = cli.status()
+            self.assertIn("agy_worker", st["member_modes"])
+            self.assertEqual(st["members"]["agy_worker"]["active_mode"]["mode"], "high_quality")
+
+            # Unisolated test runner guard returns None when path=None, COWORK_QUOTA_FILE unset, and COOLDOWN_FILE default
+            with patch.dict("os.environ", {"COWORK_QUOTA_FILE": ""}), \
+                 patch.object(quota, "COOLDOWN_FILE", quota._DEFAULT_COOLDOWN_FILE):
+                self.assertTrue(quota._is_test_runner_unisolated(None))
+                self.assertIsNone(quota.active_member_mode("agy_worker"))
+
+            # 5. Auto-expiry immediately reverts to cost_effective without manual clear
+            after_expiry = self.now + timedelta(days=2, hours=21, seconds=1)
+            self.assertIsNone(quota.active_member_mode("agy_worker", path=self.path, now=after_expiry))
+            with patch.object(quota, "_now", side_effect=lambda value: value or after_expiry):
+                cmd_exp, meta_exp = dispatch.build_cli_command(
+                    "agy_rw", "PROMPT", "/fake/agy", task_profile="script",
+                )
+                self.assertEqual(meta_exp["model"], "gemini-2.5-flash-lite-low")
+                self.assertNotIn("member_mode", meta_exp)
+                self.assertIn("gemini-2.5-flash-lite-low", cmd_exp)
+            pruned = quota.list_member_modes(path=self.path, now=after_expiry, prune=True)
+            self.assertEqual(pruned["expired_pruned"], ["agy_worker"])
+            self.assertEqual(pruned["active"], {})
+
+            # 6. CLI `quota mode` and `quota clear-mode` / `--mode cost_effective`
+            buf = __import__("io").StringIO()
+            with patch("sys.stdout", buf):
+                rc = cli.main([
+                    "quota", "mode", "--member", "agy_worker", "--mode", "high_quality",
+                    "--duration", "3h30m", "--reason", "cli test",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue())["mode"], "high_quality")
+
+            buf2 = __import__("io").StringIO()
+            with patch("sys.stdout", buf2):
+                rc2 = cli.main(["quota", "clear-mode", "--member", "agy_worker"])
+            self.assertEqual(rc2, 0)
+            self.assertTrue(json.loads(buf2.getvalue())["removed"])
+            self.assertIsNone(quota.active_member_mode("agy_worker", path=self.path, now=self.now))
+
+            # Setting --mode cost_effective also clears override cleanly
+            quota.set_member_mode("agy_worker", "high_quality", duration="1h", path=self.path, now=self.now)
+            buf3 = __import__("io").StringIO()
+            with patch("sys.stdout", buf3):
+                rc3 = cli.main(["quota", "mode", "--member", "agy_worker", "--mode", "cost_effective"])
+            self.assertEqual(rc3, 0)
+            self.assertEqual(json.loads(buf3.getvalue())["mode"], "cost_effective")
+            self.assertIsNone(quota.active_member_mode("agy_worker", path=self.path, now=self.now))
+
 
 if __name__ == "__main__":
     unittest.main()
