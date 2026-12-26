@@ -806,6 +806,12 @@ function runCard(r) {
   if (r.mode==='read-only' || r.mode==='workspace-write') {
     meta.append(el('span','pill mono '+(r.mode==='read-only' ? 'green' : 'blue'),icon('shield'),r.mode));
   } else if (r.mode) meta.append(small(r.mode));
+  const modelTag=[r.model,r.effort].filter(Boolean).join(' · ');
+  if (modelTag) {
+    const modelPill=el('span','pill mono',modelTag);
+    modelPill.title='模型与思考档位：'+modelTag;
+    meta.append(modelPill);
+  }
   const progress=div('progress',r.error || r.last_event || '等待进度更新');
   progress.title=progress.textContent;
   const t=r.tokens, cached=t.cached_input_tokens, net=t.uncached_input_tokens;

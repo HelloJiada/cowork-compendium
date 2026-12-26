@@ -1764,7 +1764,15 @@ class PillSwiftSourceTests(unittest.TestCase):
             "chart.bar.xaxis",
             "团队总览",
             "退出",
-            "sessionRowHeight: CGFloat = 28",
+            "sessionRowHeight: CGFloat = 42",
+            "var model: String?",
+            "var effort: String?",
+            "runModelEffortParts",
+            "runModelEffortCompactTag",
+            "runEffortColor",
+            "allExpandedUnclampedHeight",
+            "ScrollView(.vertical, showsIndicators: false)",
+            ".frame(maxHeight: .infinity, alignment: .top)",
             "memberCardWidth: CGFloat = 372",
             "allCardWidth: CGFloat = 396",
             "maxExpandedHeight",
@@ -1944,6 +1952,33 @@ class PillSwiftSourceTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
             self.assertEqual(proc.stderr.strip(), "", f"swiftc emitted warnings: {proc.stderr}")
             self.assertTrue(binary.is_file())
+
+    def test_expanded_pill_overflow_scroll_protection_bounds(self):
+        def metric(name: str) -> float:
+            match = re.search(rf"static let {name}:\s*CGFloat\s*=\s*([0-9.]+)", self.source)
+            self.assertIsNotNone(match, f"missing PillMetrics.{name}")
+            return float(match.group(1))
+
+        header_h = metric("headerHeight")
+        team_row_h = metric("teamRowHeight")
+        session_row_h = metric("sessionRowHeight")
+        chart_h = metric("teamTokenChartHeight")
+        footer_h = metric("footerHeight")
+        max_h = metric("maxExpandedHeight")
+        self.assertEqual(session_row_h, 42.0)
+
+        def unclamped(member_count: int, active_run_count: int) -> float:
+            height = header_h + 1 + (16 + max(1, member_count) * team_row_h)
+            if active_run_count > 0:
+                height += 1 + (38 + min(3, active_run_count) * session_row_h)
+            height += 1 + chart_h + 1 + footer_h
+            return height
+
+        for count in (12, 13):
+            with self.subTest(member_count=count):
+                raw_h = unclamped(count, 3)
+                self.assertGreater(raw_h, max_h)
+                self.assertEqual(min(max_h, raw_h), max_h)
 
     def test_pill_autostart_install_status_and_uninstall(self):
         with tempfile.TemporaryDirectory() as tmp:

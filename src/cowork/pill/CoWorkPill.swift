@@ -62,6 +62,8 @@ struct PillRun: Codable, Sendable {
     var workerMember: String?
     var role: String?
     var mode: String?
+    var model: String?
+    var effort: String?
     var status: String?
     var outcome: String?
     var pid: Int?
@@ -212,7 +214,7 @@ enum PillMetrics {
     static let allCardWidth: CGFloat = 396
     static let panelHorizontalPadding: CGFloat = 16
     static let headerHeight: CGFloat = 46
-    static let sessionRowHeight: CGFloat = 28
+    static let sessionRowHeight: CGFloat = 42
     static let teamRowHeight: CGFloat = 26
     static let footerHeight: CGFloat = 34
     static let memberHeaderHeight: CGFloat = 48
@@ -273,7 +275,7 @@ enum PillMetrics {
         metricsVerticalPadding * 2 + CGFloat(max(1, rows)) * metricsRowHeight
     }
 
-    static func allExpandedHeight(memberCount: Int, activeRunCount: Int) -> CGFloat {
+    static func allExpandedUnclampedHeight(memberCount: Int, activeRunCount: Int) -> CGFloat {
         var height = headerHeight
         height += 1 + teamQuotaRowsHeight(memberCount: memberCount)
         if activeRunCount > 0 {
@@ -281,7 +283,11 @@ enum PillMetrics {
         }
         height += 1 + teamTokenChartHeight
         height += 1 + footerHeight
-        return min(maxExpandedHeight, height)
+        return height
+    }
+
+    static func allExpandedHeight(memberCount: Int, activeRunCount: Int) -> CGFloat {
+        min(maxExpandedHeight, allExpandedUnclampedHeight(memberCount: memberCount, activeRunCount: activeRunCount))
     }
 
     static func memberDetailHeight(activeRunCount: Int, metricRows: Int = 2) -> CGFloat {
@@ -1111,7 +1117,9 @@ final class PillModel: ObservableObject {
         let cacheText = peekPercentText(member.today?.cacheHitRatio)
         if let run = active.first {
             let label = run.role == "reviewer" ? "审稿" : "写码"
-            return "\(name) \(label) \(runElapsedText(run, now: now)) 缓存 \(cacheText)"
+            let modelTag = runModelEffortCompactTag(run)
+            let parts = [name, label, modelTag, runElapsedText(run, now: now), "缓存 \(cacheText)"].compactMap { $0 }
+            return parts.joined(separator: " ")
         }
         if let bal = quota.balanceAmount, bal.isFinite {
             let balText = formatBalanceAmount(bal, currency: quota.balanceCurrency)
@@ -2695,6 +2703,112 @@ func runStatusColor(_ run: PillRun) -> Color {
         return PillTheme.red
     }
     return PillTheme.textSecondary
+}
+
+let runEffortSuffixes: [String] = ["xhigh", "minimal", "medium", "high", "low", "off", "max"]
+
+let runModelShortNames: [String: String] = [
+    "flash-lite": "Flash Lite",
+    "flash": "Flash",
+    "pro": "Pro",
+    "ultra": "Ultra",
+    "auto": "Auto",
+    "gpt-5-mini": "GPT-5 Mini",
+    "gpt-5-vision": "GPT-5 Vision",
+    "gpt-5": "GPT-5",
+    "gpt-5-pro": "GPT-5 Pro",
+    "deepseek-reasoner": "DeepSeek Reasoner",
+    "deepseek-v3": "DeepSeek V3",
+    "quick-fast": "Quick Fast",
+    "quick-balanced": "Quick Balanced",
+    "quick-smart": "Quick Smart",
+    "grok-3": "Grok 3",
+    "hunyuan-turbo-free": "Hunyuan Turbo",
+    "doubao-1.5-pro": "Doubao 1.5 Pro",
+    "glm-4-plus": "GLM-4 Plus",
+    "kimi-k2": "Kimi K2",
+    "qwen-max": "Qwen Max",
+]
+
+func runModelEffortParts(_ run: PillRun) -> (model: String?, effort: String?) {
+    let rawModel = (run.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    var effort: String? = {
+        let trimmed = (run.effort ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.isEmpty ? nil : trimmed
+    }()
+    guard !rawModel.isEmpty else {
+        return (nil, effort)
+    }
+
+    var base = rawModel
+    var hasLongContext = false
+    if base.lowercased().hasSuffix("[1m]") {
+        hasLongContext = true
+        base = String(base.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var lower = base.lowercased()
+    var strippedGeminiPrefix = false
+    if lower.hasPrefix("gemini-2.5-") {
+        base = String(base.dropFirst("gemini-2.5-".count))
+        lower = base.lowercased()
+        strippedGeminiPrefix = true
+    } else if lower.hasPrefix("gemini-") {
+        base = String(base.dropFirst("gemini-".count))
+        lower = base.lowercased()
+        strippedGeminiPrefix = true
+    }
+
+    if strippedGeminiPrefix {
+        for suffix in runEffortSuffixes {
+            let token = "-\(suffix)"
+            if lower.hasSuffix(token) && lower.count > token.count {
+                base = String(base.dropLast(token.count))
+                lower = base.lowercased()
+                if effort == nil {
+                    effort = suffix
+                }
+                break
+            }
+        }
+    }
+
+    let mapped = runModelShortNames[lower] ?? base
+    let finalModel = mapped.isEmpty ? nil : (hasLongContext ? "\(mapped) [1M]" : mapped)
+    return (finalModel, effort)
+}
+
+func runModelEffortCompactTag(_ run: PillRun) -> String? {
+    let parts = runModelEffortParts(run)
+    let items = [parts.model, parts.effort].compactMap { value -> String? in
+        guard let value, !value.isEmpty else { return nil }
+        return value
+    }
+    return items.isEmpty ? nil : items.joined(separator: " · ")
+}
+
+func runModelEffortTooltip(_ run: PillRun) -> String? {
+    let rawModel = (run.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let rawEffort = (run.effort ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var items: [String] = []
+    if !rawModel.isEmpty {
+        items.append("模型: \(rawModel)")
+    }
+    if !rawEffort.isEmpty {
+        items.append("档位: \(rawEffort)")
+    }
+    return items.isEmpty ? nil : items.joined(separator: " · ")
+}
+
+func runEffortColor(_ effort: String) -> Color {
+    switch effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "high", "xhigh", "max":
+        return PillTheme.amber.opacity(0.92)
+    case "medium":
+        return PillTheme.accent.opacity(0.92)
+    default:
+        return PillTheme.textSecondary
+    }
 }
 
 func cleanMarkdown(_ raw: String) -> String {
@@ -4486,14 +4600,19 @@ struct AgentPeekView: View {
         let ringColor = quotaRingColor(state: state, remainingRatio: remainingRatio)
         if let run = active.first {
             let activeTint = run.role == "reviewer" ? PillTheme.accent : PillTheme.green
-            return [
+            var result: [PeekSegment] = [
                 PeekSegment(
                     label: shortActivityLabel(for: run),
-                    value: runElapsedText(run, now: now),
+                    value: "",
                     color: activeTint
                 ),
-                PeekSegment(label: "缓存", value: cacheText, color: PillTheme.textSecondary),
             ]
+            if let modelTag = runModelEffortCompactTag(run) {
+                result.append(PeekSegment(label: "", value: modelTag, color: PillTheme.textSecondary))
+            }
+            result.append(PeekSegment(label: "", value: runElapsedText(run, now: now), color: activeTint))
+            result.append(PeekSegment(label: "缓存", value: cacheText, color: PillTheme.textSecondary))
+            return result
         }
         if let bal = quota.balanceAmount, bal.isFinite {
             let balText = formatBalanceAmount(bal, currency: quota.balanceCurrency)
@@ -4830,10 +4949,31 @@ struct ExpandedPillView: View {
 
     private func content(now: Date) -> some View {
         let recentRuns = model.displayTeamRuns(limit: 3)
+        let unclampedHeight = PillMetrics.allExpandedUnclampedHeight(
+            memberCount: model.cliMembers.count,
+            activeRunCount: recentRuns.count
+        )
+        let needsScroll = unclampedHeight > PillMetrics.maxExpandedHeight
         return VStack(spacing: 0) {
             header(now: now)
                 .frame(height: PillMetrics.headerHeight)
             sectionDivider
+            if needsScroll {
+                ScrollView(.vertical, showsIndicators: false) {
+                    middleContent(recentRuns: recentRuns, now: now)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+            } else {
+                middleContent(recentRuns: recentRuns, now: now)
+            }
+            sectionDivider
+            footer
+                .frame(height: PillMetrics.footerHeight)
+        }
+    }
+
+    private func middleContent(recentRuns: [PillRun], now: Date) -> some View {
+        VStack(spacing: 0) {
             teamQuotaSection(now: now)
                 .frame(height: PillMetrics.teamQuotaRowsHeight(memberCount: model.cliMembers.count))
             if !recentRuns.isEmpty {
@@ -4849,9 +4989,6 @@ struct ExpandedPillView: View {
                 barsHeight: PillMetrics.teamTokenBarsHeight
             )
             .frame(height: PillMetrics.teamTokenChartHeight)
-            sectionDivider
-            footer
-                .frame(height: PillMetrics.footerHeight)
         }
     }
 
@@ -5348,90 +5485,145 @@ struct RunCardView: View {
         let statusColor = runStatusColor(run)
         let needsGlow = run.isActive || run.isErrorState || run.status == "failed"
         let hasTaskId = !(run.taskId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        HStack(spacing: 6) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 5.5, height: 5.5)
-                .shadow(color: needsGlow ? statusColor.opacity(0.85) : .clear, radius: 3)
-            if hasTaskId, let taskId = run.taskId {
-                Button(action: {
-                    model.openTaskDeliverable(taskId: taskId)
-                }) {
-                    Text(summaryLine)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(openCardHovering ? Color.white : PillTheme.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { openCardHovering = $0 }
-                .help("点击打开任务卡 / 产物")
-            } else {
-                Text(summaryLine)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(PillTheme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            Spacer(minLength: 4)
-            Text(runStatusLabel(run))
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(statusColor)
-                .fixedSize()
-            Text(runDurationAndAgeText(run, now: now))
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(run.isActive ? statusColor : PillTheme.textTertiary)
-                .fixedSize()
-            if hasTaskId, let taskId = run.taskId {
-                if !run.isActive && !run.isErrorState && run.status != "failed" {
+        let modelParts = runModelEffortParts(run)
+        let modelTooltip = runModelEffortTooltip(run)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 5.5, height: 5.5)
+                    .shadow(color: needsGlow ? statusColor.opacity(0.85) : .clear, radius: 3)
+                if hasTaskId, let taskId = run.taskId {
                     Button(action: {
                         model.openTaskDeliverable(taskId: taskId)
                     }) {
-                        Text("看卡")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(openCardHovering ? PillTheme.green : PillTheme.textSecondary)
+                        Text(summaryLine)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(openCardHovering ? Color.white : PillTheme.textPrimary)
                             .lineLimit(1)
-                            .fixedSize()
-                            .padding(.vertical, 3)
-                            .padding(.horizontal, 3)
+                            .truncationMode(.tail)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .onHover { openCardHovering = $0 }
-                    .help("一步打开任务卡 / 成果目录")
+                    .help("点击打开任务卡 / 产物")
+                } else {
+                    Text(summaryLine)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(PillTheme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
-                Button(action: {
-                    model.resume(taskId: taskId, member: run.member ?? run.worker)
-                }) {
-                    HStack(spacing: 2) {
-                        if model.resumingTaskId == taskId {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.55)
-                        }
-                        Text("接管 ↗")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(
-                                model.resumingTaskId == taskId
-                                    ? PillTheme.textTertiary
-                                    : (resumeHovering ? PillTheme.textPrimary : PillTheme.textSecondary)
-                            )
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                    .padding(.vertical, 3)
-                    .padding(.leading, 3)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(model.resumingTaskId != nil)
-                .onHover { resumeHovering = $0 }
-                .help("Terminal 接管")
+                Spacer(minLength: 4)
+                Text(runStatusLabel(run))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .fixedSize()
+                Text(runDurationAndAgeText(run, now: now))
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(run.isActive ? statusColor : PillTheme.textTertiary)
+                    .fixedSize()
             }
+            HStack(spacing: 6) {
+                modelBadge(parts: modelParts, tooltip: modelTooltip)
+                Spacer(minLength: 4)
+                if hasTaskId, let taskId = run.taskId {
+                    if !run.isActive && !run.isErrorState && run.status != "failed" {
+                        Button(action: {
+                            model.openTaskDeliverable(taskId: taskId)
+                        }) {
+                            Text("看卡")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(openCardHovering ? PillTheme.green : PillTheme.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.vertical, 2)
+                                .padding(.horizontal, 3)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { openCardHovering = $0 }
+                        .help("一步打开任务卡 / 成果目录")
+                    }
+                    Button(action: {
+                        model.resume(taskId: taskId, member: run.member ?? run.worker)
+                    }) {
+                        HStack(spacing: 2) {
+                            if model.resumingTaskId == taskId {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.55)
+                            }
+                            Text("接管 ↗")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(
+                                    model.resumingTaskId == taskId
+                                        ? PillTheme.textTertiary
+                                        : (resumeHovering ? PillTheme.textPrimary : PillTheme.textSecondary)
+                                )
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                        .padding(.vertical, 2)
+                        .padding(.leading, 3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.resumingTaskId != nil)
+                    .onHover { resumeHovering = $0 }
+                    .help("Terminal 接管")
+                }
+            }
+            .padding(.leading, 11.5)
         }
         .padding(.horizontal, PillMetrics.panelHorizontalPadding)
         .frame(height: PillMetrics.sessionRowHeight)
+    }
+
+    @ViewBuilder
+    private func modelBadge(parts: (model: String?, effort: String?), tooltip: String?) -> some View {
+        let pill = HStack(spacing: 3.5) {
+            if let modelName = parts.model, !modelName.isEmpty {
+                Text(modelName)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(PillTheme.textSecondary)
+                    .lineLimit(1)
+                if let effort = parts.effort, !effort.isEmpty {
+                    Text("·")
+                        .font(.system(size: 9.5, weight: .regular))
+                        .foregroundStyle(PillTheme.textTertiary)
+                    Text(effort)
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(runEffortColor(effort))
+                        .lineLimit(1)
+                }
+            } else if let effort = parts.effort, !effort.isEmpty {
+                Text(effort)
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(runEffortColor(effort))
+                    .lineLimit(1)
+            } else {
+                Text(run.role == "reviewer" ? "审稿" : "执行")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(PillTheme.textTertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1.5)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Color.white.opacity(0.07))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(PillTheme.hairline, lineWidth: 0.5)
+        )
+        if let tooltip, !tooltip.isEmpty {
+            pill.help(tooltip)
+        } else {
+            pill
+        }
     }
 
     private var summaryLine: String {
