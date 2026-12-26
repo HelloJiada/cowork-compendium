@@ -67,7 +67,7 @@ description: >-
    - Web-first 任务另传 `--web-receipt`；代码实测可传 `--verify-evidence`（并可加 `--require-matching-fingerprint` 强绑当前工作区指纹）。完整参数见 `python3 -B manage.py gate check-delivery --help`。
    - **硬约束同步**：`check-delivery` 必传 `--task-kind`；运行时 PM 真源统一由 `resolve_active_pm()` 解析（`COWORK_ACTIVE_PM` 环境变量或 `team.json` 配置），严禁伪造 `--pm` 绕过兜底证据；修改 `src/cowork/` 后须先执行 `bash tools/restart_cowork_http_mcp.sh`，再运行 `python3 -B manage.py doctor --json` 核验 `ok: true` 且 `mcp_http.stale: false`。
    - MCP 派单使用 `dispatch_cli` / `dispatch_deepseek`，长任务使用 `start_cli_job` / `start_deepseek_job` 配合 `read_job`；派单时按接口要求传入 `reviewer` / `author` 与 `task_kind`，在启动前完成门禁校验。
-   - 完整命令入口与验证配方速查见 `references/feature-map.md`。
+   - 全部派单参数、日志落盘与门禁核验避坑见 `references/dispatch-and-gate-pitfalls.md`。
 
 ## 2. 团队 CLI 动态配档与工程避坑（真源：`config/team.json`）
 
